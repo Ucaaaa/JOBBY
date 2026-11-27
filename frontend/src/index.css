@@ -1,11 +1,276 @@
-@tailwind base; @tailwind components; @tailwind utilities;
-body { @apply bg-cream font-body text-cocoa antialiased; }
-h1, h2, h3 { @apply font-head; }
-:focus-visible { outline: 3px solid #76B9EF; outline-offset: 2px; }
-.sky-bg { background: radial-gradient(60rem 30rem at 10% -10%, #B8DDF8 0%, transparent 60%),
-  radial-gradient(40rem 25rem at 100% 0%, #D8C8F3 0%, transparent 55%), #FFFDF5; }
-.btn { @apply inline-flex items-center justify-center gap-2 rounded-full px-5 py-2 text-sm font-semibold transition active:scale-95; }
-.btn-primary { @apply btn bg-sky text-cocoa shadow-[0_3px_0_#4f9bd6] hover:brightness-105; }
-.btn-ghost { @apply btn bg-white/70 text-cocoa border border-choc/20 hover:bg-white; }
-.input { @apply w-full rounded-xl border border-choc/25 bg-white px-3 py-2 text-sm; }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Fredoka:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: 'DM Sans', sans-serif;
+  color: #35333B;
+  background: #FFF9EF;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+
+  --jobby-blue: #78BCEB;
+  --jobby-yellow: #F8DF83;
+  --jobby-coral: #F29AA5;
+  --jobby-mint: #A9D8B5;
+  --jobby-lavender: #C9B8EA;
+  --jobby-ink: #35333B;
+  --jobby-paper: #FFF9EF;
+  --jobby-brown: #74513F;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  scrollbar-color: #B9D9EA #FFF9EF;
+}
+
+body {
+  @apply min-h-screen font-body antialiased;
+  margin: 0;
+  background:
+    radial-gradient(circle at 8% 8%, rgba(248, 223, 131, 0.23), transparent 23rem),
+    radial-gradient(circle at 95% 24%, rgba(201, 184, 234, 0.2), transparent 25rem),
+    #FFF9EF;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  letter-spacing: -0.035em;
+}
+
+::selection {
+  color: #35333B;
+  background: #F8DF83;
+}
+
+:focus-visible {
+  outline: 3px solid #429BD0;
+  outline-offset: 3px;
+}
+
+.sky-bg {
+  position: relative;
+  isolation: isolate;
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at 5% 0%, rgba(120, 188, 235, 0.23), transparent 34rem),
+    radial-gradient(ellipse at 95% 18%, rgba(242, 154, 165, 0.13), transparent 30rem),
+    radial-gradient(ellipse at 70% 95%, rgba(169, 216, 181, 0.16), transparent 28rem),
+    #FFF9EF;
+}
+
+.sky-bg::before {
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  content: "";
+  opacity: 0.19;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.13'/%3E%3C/svg%3E");
+}
+
+.btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold transition duration-200;
+  border: 1.5px solid transparent;
+  letter-spacing: -0.01em;
+}
+
+.btn:hover {
+  transform: translateY(-2px) rotate(-0.5deg);
+}
+
+.btn:active {
+  transform: translateY(1px) scale(0.98);
+}
+
+.btn-primary {
+  @apply btn;
+  color: #35333B;
+  background: #F8DF83;
+  border-color: #D9B84E;
+  box-shadow: 0 4px 0 #D9B84E;
+}
+
+.btn-primary:hover {
+  background: #FFE99C;
+  box-shadow: 0 6px 0 #D9B84E;
+}
+
+.btn-ghost {
+  @apply btn;
+  color: #74513F;
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(116, 81, 63, 0.2);
+  box-shadow: 0 3px 0 rgba(116, 81, 63, 0.09);
+}
+
+.btn-ghost:hover {
+  background: #FFFFFF;
+  border-color: rgba(116, 81, 63, 0.42);
+}
+
+.input {
+  @apply w-full rounded-xl px-3.5 py-2.5 text-sm transition duration-200;
+  color: #35333B;
+  background: #FFFFFF;
+  border: 1.5px solid #E6DCCB;
+}
+
+.input::placeholder {
+  color: #A69A8D;
+}
+
+.input:hover {
+  border-color: #A8CDE2;
+}
+
+.input:focus {
+  outline: none;
+  border-color: #78BCEB;
+  box-shadow: 0 0 0 4px rgba(120, 188, 235, 0.18);
+}
+
+::placeholder {
+  color: #A69A8D;
+}
+
+.jobby-paper {
+  background-color: #FFFFFF;
+  background-image: radial-gradient(#E8E1D7 0.65px, transparent 0.65px);
+  background-size: 13px 13px;
+}
+
+.jobby-sticker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.75rem;
+  border: 1.5px solid rgba(53, 51, 59, 0.12);
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.035em;
+  transform: rotate(-2deg);
+}
+
+.jobby-section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: #8B7665;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.jobby-section-label::before {
+  width: 1.25rem;
+  height: 2px;
+  content: "";
+  background: #F29AA5;
+}
+
+.jobby-shadow {
+  box-shadow: 4px 5px 0 rgba(53, 51, 59, 0.1);
+}
+
+.jobby-hover {
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.jobby-hover:hover {
+  transform: translateY(-3px);
+  box-shadow: 5px 8px 0 rgba(53, 51, 59, 0.1);
+}
+
+@keyframes float-gentle {
+  0%, 100% {
+    transform: translateY(0) rotate(-3deg);
+  }
+  50% {
+    transform: translateY(-9px) rotate(2deg);
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wiggle {
+  0%, 100% {
+    transform: rotate(-2deg);
+  }
+  50% {
+    transform: rotate(2deg);
+  }
+}
+
+.animate-float-gentle {
+  animation: float-gentle 5s ease-in-out infinite;
+}
+
+.animate-pop-in {
+  animation: pop-in 350ms ease both;
+}
+
+.animate-wiggle {
+  animation: wiggle 3s ease-in-out infinite;
+}
+
+@media (max-width: 640px) {
+  .btn {
+    min-height: 40px;
+  }
+
+  .sky-bg {
+    background:
+      radial-gradient(ellipse at 0% 0%, rgba(120, 188, 235, 0.2), transparent 24rem),
+      #FFF9EF;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

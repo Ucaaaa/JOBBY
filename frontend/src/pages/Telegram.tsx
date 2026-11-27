@@ -1,4 +1,10 @@
+
 import { useEffect, useState } from "react";
+import {
+  Send, Bell, BellRing, Link2, Unlink, Copy,
+  Clock3, CalendarClock, ShieldCheck, Sparkles,
+  CheckCircle2, RefreshCw
+} from "lucide-react";
 import { api } from "../api";
 import { Win } from "../components/ui";
 
@@ -7,35 +13,388 @@ export default function Telegram() {
   const [code, setCode] = useState("");
   const [s, setS] = useState<any>(null);
   const [err, setErr] = useState("");
-  const load = () => Promise.all([api("/telegram/status"), api("/telegram/settings")])
-    .then(([a, b]) => { setConnected(a.connected); setS(b.settings); }).catch((e) => setErr(e.message));
-  useEffect(() => { load(); }, []);
-  const run = (fn: () => Promise<any>) => fn().then(load).catch((e) => setErr(e.message));
-  const save = (patch: any) => run(() => api("/telegram/settings", { method: "PUT", body: patch }));
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+
+  const load = async () => {
+    try {
+      const [a, b] = await Promise.all([
+        api("/telegram/status"),
+        api("/telegram/settings"),
+      ]);
+      setConnected(a.connected);
+      setS(b.settings);
+      setErr("");
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const run = async (fn: () => Promise<any>) => {
+    setErr("");
+    try {
+      await fn();
+      await load();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+
+  const save = (patch: any) =>
+    run(() => api("/telegram/settings", {
+      method: "PUT",
+      body: patch,
+    }));
+
+  const generateCode = async () => {
+    setErr("");
+    setGenerating(true);
+    try {
+      const d = await api("/telegram/link-code", { method: "POST" });
+      setCode(d.code);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const disconnect = async () => {
+    if (!window.confirm("Putuskan koneksi akun Telegram dari JOBBY?")) return;
+
+    await run(() =>
+      api("/telegram/disconnect", { method: "POST" })
+    );
+    setCode("");
+  };
+
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      setErr("Kode tidak dapat disalin otomatis. Silakan salin secara manual.");
+    }
+  };
+
   const days = [3, 1, 0];
+
+  if (loading) {
+    return (
+      <div className="grid min-h-64 place-items-center">
+        <div className="text-center">
+          <RefreshCw className="mx-auto animate-spin text-choc" size={28} />
+          <p className="mt-3 text-sm font-semibold text-choc/60">
+            Loading Telegram settings...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-4">
-      <h1 className="text-3xl font-extrabold text-choc">Telegram</h1>
-      {err && <p role="alert" className="rounded-lg bg-bubble/40 p-3 text-sm">{err}</p>}
-      <Win title="jobby_assistant.exe">
-        {connected ? (
-          <div className="space-y-2"><p className="font-semibold">Akun Telegram terhubung.</p>
-            <button className="btn-ghost" onClick={() => window.confirm("Putuskan koneksi Telegram?") && run(() => api("/telegram/disconnect", { method: "POST" }))}>Putuskan koneksi</button></div>
-        ) : (
-          <div className="space-y-3">
-            <p className="text-sm">Buat kode, lalu kirim <code>/start KODE</code> ke bot JOBBY di Telegram. Kode berlaku 10 menit dan hanya bisa dipakai sekali.</p>
-            <button className="btn-primary" onClick={() => api("/telegram/link-code", { method: "POST" }).then((d) => setCode(d.code)).catch((e) => setErr(e.message))}>Buat kode</button>
-            {code && <p className="rounded-xl bg-butter/60 p-3 text-center font-head text-2xl font-extrabold tracking-widest">{code}</p>}
-            {code && <button className="btn-ghost" onClick={load}>Cek status koneksi</button>}
-          </div>)}
-      </Win>
-      {s && <Win title="pengaturan_notifikasi.exe"><div className="space-y-3 text-sm">
-        <label className="flex items-center gap-2"><input type="checkbox" className="accent-sky" checked={s.telegram_notifications} onChange={(e) => save({ telegram_notifications: e.target.checked })} />Aktifkan notifikasi</label>
-        <div className="flex flex-wrap gap-3">{days.map((d) => (
-          <label key={d} className="flex items-center gap-1"><input type="checkbox" className="accent-sky" checked={s.reminder_days.includes(d)}
-            onChange={(e) => save({ reminder_days: e.target.checked ? [...s.reminder_days, d] : s.reminder_days.filter((x: number) => x !== d) })} />H-{d}</label>))}</div>
-        <label className="flex items-center gap-2">Jam briefing harian<input type="time" className="input w-auto" value={s.briefing_time} onChange={(e) => e.target.value && save({ briefing_time: e.target.value })} /></label>
-      </div></Win>}
+    <div className="space-y-7">
+      <section className="relative overflow-hidden rounded-[2rem] border-2 border-choc bg-bubble/50 p-6 shadow-[5px_5px_0px_#49352c] sm:p-8">
+        <div className="absolute -right-3 -top-5 rotate-12 text-[110px] opacity-15">
+          ✈️
+        </div>
+        <div className="relative z-10 max-w-xl">
+          <span className="inline-flex items-center gap-2 rounded-full border border-choc bg-paper px-3 py-1 text-xs font-bold uppercase tracking-wider text-choc">
+            <Send size={13} /> Smart integration
+          </span>
+          <h1 className="mt-4 font-head text-4xl font-extrabold text-choc sm:text-5xl">
+            JOBBY <span className="text-coral">Bot.</span>
+          </h1>
+          <p className="mt-3 max-w-md text-sm leading-relaxed text-choc/75">
+            Bawa asisten kariermu ke Telegram. Pantau lamaran, dapatkan reminder, dan kelola perjalanan karier langsung dari chat.
+          </p>
+          <div className="mt-5 inline-flex items-center gap-2 rounded-xl border-2 border-choc bg-paper px-4 py-2 text-sm font-extrabold text-choc">
+            {connected ? (
+              <>
+                <CheckCircle2 size={16} className="text-meadow" />
+                Connected
+              </>
+            ) : (
+              <>
+                <Link2 size={16} />
+                Not connected
+              </>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {err && (
+        <div role="alert" className="rounded-xl border-2 border-coral bg-coral/10 p-3 text-sm text-choc">
+          {err}
+        </div>
+      )}
+
+      <div className="grid gap-5 lg:grid-cols-2">
+        <Win title="telegram_connection.exe">
+          <div className="flex items-center gap-3">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border-2 border-choc bg-bubble shadow-[3px_3px_0px_#49352c]">
+              <Send size={26} className="text-choc" />
+            </div>
+            <div>
+              <h2 className="font-head text-xl font-extrabold text-choc">
+                Telegram account
+              </h2>
+              <p className="text-xs text-choc/55">
+                Connect your account to JOBBY
+              </p>
+            </div>
+          </div>
+
+          {connected ? (
+            <div className="mt-5 space-y-4">
+              <div className="rounded-xl border-2 border-meadow bg-meadow/20 p-4">
+                <div className="flex items-center gap-2 font-bold text-choc">
+                  <CheckCircle2 size={18} /> Akun berhasil terhubung!
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-choc/65">
+                  JOBBY Assistant siap membantu mengelola aktivitas lamaran dan mengirimkan notifikasi.
+                </p>
+              </div>
+
+              <button
+                className="btn-ghost flex w-full items-center justify-center gap-2 text-coral"
+                onClick={disconnect}
+              >
+                <Unlink size={15} /> Putuskan koneksi
+              </button>
+            </div>
+          ) : (
+            <div className="mt-5 space-y-4">
+              <div className="rounded-xl border border-choc/15 bg-butter/40 p-4">
+                <p className="text-sm font-bold text-choc">Cara menghubungkan akun</p>
+                <ol className="mt-3 space-y-3 text-xs leading-relaxed text-choc/75">
+                  <li className="flex gap-2">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-choc bg-paper font-extrabold">1</span>
+                    <span>Buat kode pairing melalui tombol di bawah.</span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-choc bg-paper font-extrabold">2</span>
+                    <span>Buka Telegram dan cari bot JOBBY.</span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-choc bg-paper font-extrabold">3</span>
+                    <span>Kirim perintah <code className="rounded bg-white px-1.5 py-0.5 font-bold text-coral">/start KODE</code> ke bot.</span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-choc bg-paper font-extrabold">4</span>
+                    <span>Kembali ke JOBBY dan periksa status koneksi.</span>
+                  </li>
+                </ol>
+              </div>
+
+              <button
+                className="btn-primary flex w-full items-center justify-center gap-2"
+                onClick={generateCode}
+                disabled={generating}
+              >
+                <Link2 size={16} />
+                {generating ? "Membuat kode..." : "Buat kode pairing"}
+              </button>
+
+              {code && (
+                <div className="rounded-2xl border-2 border-choc bg-butter p-4 text-center">
+                  <p className="text-[10px] font-extrabold uppercase tracking-widest text-choc/55">
+                    Your pairing code
+                  </p>
+                  <p className="my-3 font-head text-4xl font-extrabold tracking-[0.2em] text-choc">
+                    {code}
+                  </p>
+                  <button
+                    className="btn-ghost mx-auto flex items-center gap-2 !px-3 !py-2 text-xs"
+                    onClick={copyCode}
+                  >
+                    <Copy size={13} /> Salin kode
+                  </button>
+                  <p className="mt-3 text-[11px] text-choc/55">
+                    Kode berlaku 10 menit dan hanya dapat digunakan sekali.
+                  </p>
+                </div>
+              )}
+
+              {code && (
+                <button
+                  className="btn-ghost flex w-full items-center justify-center gap-2"
+                  onClick={load}
+                >
+                  <RefreshCw size={14} /> Periksa status koneksi
+                </button>
+              )}
+            </div>
+          )}
+        </Win>
+
+        <Win title="assistant_features.exe">
+          <h2 className="font-head text-xl font-extrabold text-choc">
+            Your career companion
+          </h2>
+          <p className="mt-1 text-xs text-choc/55">
+            Fitur yang bisa kamu akses melalui Telegram.
+          </p>
+
+          <div className="mt-5 space-y-3">
+            {[
+              {
+                icon: <BellRing size={18} />,
+                title: "Application reminders",
+                desc: "Pengingat jadwal lamaran dan tahapan seleksi.",
+                color: "bg-butter",
+              },
+              {
+                icon: <CalendarClock size={18} />,
+                title: "Daily briefing",
+                desc: "Ringkasan agenda dan aktivitas karier.",
+                color: "bg-bubble",
+              },
+              {
+                icon: <ListIcon />,
+                title: "Quick updates",
+                desc: "Perbarui status lamaran dan catatan melalui chat.",
+                color: "bg-meadow/40",
+              },
+              {
+                icon: <ShieldCheck size={18} />,
+                title: "Personal assistant",
+                desc: "Akses informasi perjalanan lamaranmu.",
+                color: "bg-lavender",
+              },
+            ].map((item) => (
+              <div key={item.title} className="flex items-center gap-3 rounded-xl border border-choc/15 bg-paper p-3">
+                <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-choc/15 ${item.color}`}>
+                  {item.icon}
+                </div>
+                <div>
+                  <p className="text-sm font-extrabold text-choc">{item.title}</p>
+                  <p className="mt-0.5 text-xs text-choc/55">{item.desc}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Win>
+      </div>
+
+      {s && (
+        <Win title="notification_preferences.exe">
+          <div className="mb-5 flex items-center gap-3">
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl border-2 border-choc bg-butter">
+              <Bell size={22} className="text-choc" />
+            </div>
+            <div>
+              <h2 className="font-head text-xl font-extrabold text-choc">
+                Notification settings
+              </h2>
+              <p className="text-xs text-choc/55">
+                Atur kapan JOBBY mengirimkan pengingat.
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-5">
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border-2 border-choc/15 bg-paper p-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-bubble">
+                  <BellRing size={18} />
+                </div>
+                <div>
+                  <p className="text-sm font-extrabold text-choc">Notifications</p>
+                  <p className="text-xs text-choc/55">Aktifkan notifikasi Telegram.</p>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                className="h-5 w-5 accent-sky"
+                checked={Boolean(s.telegram_notifications)}
+                onChange={(e) => save({ telegram_notifications: e.target.checked })}
+              />
+            </label>
+
+            <div>
+              <div className="mb-3 flex items-center gap-2">
+                <CalendarClock size={17} className="text-choc" />
+                <div>
+                  <p className="text-sm font-extrabold text-choc">Reminder schedule</p>
+                  <p className="text-xs text-choc/55">Pilih waktu pengingat sebelum jadwal.</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                {days.map((d) => {
+                  const active = (s.reminder_days || []).includes(d);
+                  return (
+                    <label
+                      key={d}
+                      className={`flex cursor-pointer flex-col items-center gap-2 rounded-xl border-2 p-4 text-center transition ${
+                        active
+                          ? "border-choc bg-butter shadow-[3px_3px_0px_#49352c]"
+                          : "border-choc/15 bg-paper hover:bg-bubble/20"
+                      }`}
+                    >
+                      <span className="font-head text-2xl font-extrabold text-choc">
+                        H-{d}
+                      </span>
+                      <span className="text-[10px] font-bold text-choc/55">
+                        {d === 0 ? "Hari H" : `${d} hari sebelumnya`}
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-sky"
+                        checked={active}
+                        onChange={(e) =>
+                          save({
+                            reminder_days: e.target.checked
+                              ? [...(s.reminder_days || []), d]
+                              : (s.reminder_days || []).filter((x: number) => x !== d),
+                          })
+                        }
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-xl border-2 border-choc/15 bg-lavender/30 p-4">
+              <label className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-paper">
+                    <Clock3 size={19} />
+                  </div>
+                  <div>
+                    <p className="text-sm font-extrabold text-choc">Daily briefing</p>
+                    <p className="text-xs text-choc/55">Waktu pengiriman ringkasan harian.</p>
+                  </div>
+                </div>
+                <input
+                  type="time"
+                  className="input w-auto"
+                  value={s.briefing_time || ""}
+                  onChange={(e) =>
+                    e.target.value && save({ briefing_time: e.target.value })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+
+          <p className="mt-5 flex items-center gap-2 text-[11px] text-choc/50">
+            <ShieldCheck size={13} /> Pengaturan akan disimpan otomatis setelah diubah.
+          </p>
+        </Win>
+      )}
     </div>
   );
+}
+
+function ListIcon() {
+  return <Sparkles size={18} />;
 }
