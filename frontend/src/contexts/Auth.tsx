@@ -6,10 +6,11 @@ import {
   useState,
   ReactNode,
 } from "react";
-import { api } from "../api";
+import { Session } from "@supabase/supabase-js";
+import { supabase } from "../supabase";
 
 type User = {
-  id: number;
+  id: string;
   name: string;
   email: string;
 };
@@ -19,59 +20,115 @@ type AuthContextType = {
   loading: boolean;
   setUser: (user: User) => void;
   login: (email: string, password: string) => Promise<void>;
-  register: (name: string, email: string, password: string) => Promise<void>;
+  register: (
+    name: string,
+    email: string,
+    password: string
+  ) => Promise<{ needsEmailConfirmation: boolean }>;
   logout: () => void;
 };
 
-const AuthCtx = createContext<AuthContextType>(null as unknown as AuthContextType);
+const AuthCtx = createContext<AuthContextType>(
+  null as unknown as AuthContextType
+);
 
 export const useAuth = () => useContext(AuthCtx);
 
+async function getUserProfile(
+  authUser: NonNullable<Session["user"]>
+): Promise<User> {
+  const { data } = await supabase
+    .from("users")
+    .select("id, name, email")
+    .eq("id", authUser.id)
+    .maybeSingle();
+
+  return {
+    id: authUser.id,
+    name:
+      data?.name ||
+      authUser.user_metadata?.name ||
+      authUser.email?.split("@")[0] ||
+      "User",
+    email: data?.email || authUser.email || "",
+  };
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(
-    () => Boolean(localStorage.getItem("jobby_token"))
-  );
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const token = localStorage.getItem("jobby_token");
-
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-
     let active = true;
 
-    api("/auth/me")
-      .then((d) => {
-        if (active) setUser(d.user);
+    const loadUser = async (session: Session | null) => {
+      if (!session?.user) {
+        if (active) {
+          setUser(null);
+          setLoading(false);
+        }
+        return;
+      }
+
+      try {
+        const profile = await getUserProfile(session.user);
+
+        if (active) {
+          setUser(profile);
+          setLoading(false);
+        }
+      } catch {
+        if (active) {
+          setUser({
+            id: session.user.id,
+            name:
+              session.user.user_metadata?.name ||
+              session.user.email?.split("@")[0] ||
+              "User",
+            email: session.user.email || "",
+          });
+          setLoading(false);
+        }
+      }
+    };
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      void loadUser(session);
+    });
+
+    supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (error) throw error;
+        return loadUser(data.session);
       })
       .catch(() => {
-        localStorage.removeItem("jobby_token");
-        if (active) setUser(null);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+        if (active) {
+          setUser(null);
+          setLoading(false);
+        }
       });
 
     return () => {
       active = false;
+      subscription.unsubscribe();
     };
   }, []);
 
-  const done = (d: { token: string; user: User }) => {
-    localStorage.setItem("jobby_token", d.token);
-    setUser(d.user);
-  };
-
   const login = async (email: string, password: string) => {
-    const d = await api("/auth/login", {
-      method: "POST",
-      body: { email, password },
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
     });
 
-    done(d);
+    if (error) throw error;
+
+    if (data.user) {
+      const profile = await getUserProfile(data.user);
+      setUser(profile);
+    }
   };
 
   const register = async (
@@ -79,16 +136,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     email: string,
     password: string
   ) => {
-    const d = await api("/auth/register", {
-      method: "POST",
-      body: { name, email, password },
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        data: {
+          name: name.trim(),
+        },
+      },
     });
 
-    done(d);
+    if (error) throw error;
+
+    if (data.session && data.user) {
+      const profile = await getUserProfile(data.user);
+      setUser(profile);
+    }
+
+    return {
+      needsEmailConfirmation: !data.session,
+    };
   };
 
   const logout = () => {
-    localStorage.removeItem("jobby_token");
+    void supabase.auth.signOut();
     setUser(null);
   };
 
