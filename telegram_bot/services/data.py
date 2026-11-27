@@ -1,237 +1,388 @@
 
-"""Logika bot JOBBY yang terhubung dengan database backend."""
+"""Logika Telegram Bot JOBBY yang terhubung langsung ke Supabase."""
 
-import sys
-from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date, time
 from zoneinfo import ZoneInfo
+from types import SimpleNamespace
 
-# Pastikan backend dapat ditemukan sebelum mengimpor modul app.
-TELEGRAM_DIR = Path(__file__).resolve().parents[1]
-PROJECT_ROOT = TELEGRAM_DIR.parent
-BACKEND_DIR = PROJECT_ROOT / "backend"
-
-for path in (str(BACKEND_DIR), str(TELEGRAM_DIR)):
-    if path not in sys.path:
-        sys.path.insert(0, path)
+from supabase import create_client
 
 import config
 
-from sqlalchemy import func, or_
-from sqlalchemy.exc import IntegrityError
 
-from app.models import (
-    db,
-    User,
-    Application,
-    Event,
-    Note,
-    ChecklistItem,
-    TelegramAccount,
-    UserPreference,
-    NotificationLog,
-    STATUSES,
+supabase = create_client(
+    config.SUPABASE_URL,
+    config.SUPABASE_SERVICE_ROLE_KEY,
 )
 
-from app.routes import log_status, IN_PROGRESS
-from app.services import consume_link_code
+STATUSES = [
+    "Wishlist",
+    "Applied",
+    "Document Screening",
+    "Assessment Test",
+    "Interview",
+    "Offering",
+    "Accepted",
+    "Rejected",
+    "Withdrawn",
+]
 
+IN_PROGRESS = [
+    "Applied",
+    "Document Screening",
+    "Assessment Test",
+    "Interview",
+    "Offering",
+]
 
-_app = None
+TERMINAL_STATUSES = [
+    "Accepted",
+    "Rejected",
+    "Withdrawn",
+]
 
-
-def set_app(app):
-    """Menghubungkan Flask application ke modul data."""
-    global _app
-    _app = app
-
-
-def ctx():
-    """Menghasilkan application context Flask."""
-    global _app
-
-    if _app is None:
-        from app import create_app
-        _app = create_app()
-
-    return _app.app_context()
+DEFAULT_PREFERENCES = {
+    "reminder_days": "3,1,0",
+    "briefing_time": "08:00",
+    "telegram_notifications": True,
+}
 
 
 def now():
-    return datetime.now(ZoneInfo(config.TZ)).replace(tzinfo=None)
+    return datetime.now(ZoneInfo(config.TZ))
 
 
-def fdt(d):
-    return d.strftime("%d %b %Y, %H:%M")
+def fdt(value):
+    if not value:
+        return "-"
+
+    if isinstance(value, str):
+        value = parse_datetime(value)
+
+    return value.astimezone(ZoneInfo(config.TZ)).strftime(
+        "%d %b %Y, %H:%M"
+    )
+
+
+def parse_datetime(value):
+    if isinstance(value, datetime):
+        result = value
+    else:
+        result = datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")
+        )
+
+    if result.tzinfo is None:
+        result = result.replace(tzinfo=ZoneInfo(config.TZ))
+
+    return result.astimezone(ZoneInfo(config.TZ))
+
+
+def parse_date(value):
+    if not value:
+        return None
+
+    if isinstance(value, date):
+        return value
+
+    return date.fromisoformat(str(value)[:10])
+
+
+def to_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def obj(value):
+    return SimpleNamespace(**to_dict(value))
+
+
+def user_name(user):
+    return getattr(user, "name", None) or "Pengguna JOBBY"
+
+
+def reminder_days(preference):
+    raw = preference.get("reminder_days", "3,1,0")
+
+    if isinstance(raw, list):
+        return [int(day) for day in raw]
+
+    try:
+        return [
+            int(day.strip())
+            for day in str(raw).split(",")
+            if day.strip()
+        ]
+    except (TypeError, ValueError):
+        return [3, 1, 0]
 
 
 def user_for(tg_id):
-    account = TelegramAccount.query.filter_by(
-        telegram_user_id=tg_id
-    ).first()
+    result = (
+        supabase.table("telegram_accounts")
+        .select("user_id, telegram_user_id")
+        .eq("telegram_user_id", tg_id)
+        .limit(1)
+        .execute()
+    )
 
-    return db.session.get(User, account.user_id) if account else None
+    if not result.data:
+        return None
+
+    user_id = result.data[0]["user_id"]
+
+    try:
+        auth_user = supabase.auth.admin.get_user_by_id(user_id)
+        user_data = auth_user.user
+
+        metadata = user_data.user_metadata or {}
+        name = (
+            metadata.get("full_name")
+            or metadata.get("name")
+            or metadata.get("display_name")
+            or user_data.email
+            or "Pengguna JOBBY"
+        )
+    except Exception:
+        name = "Pengguna JOBBY"
+
+    return SimpleNamespace(
+        id=user_id,
+        name=name,
+    )
 
 
 def link(code, tg_id):
-    return consume_link_code(code, tg_id)
+    code = str(code).strip()
+
+    if not code.isdigit() or len(code) != 6:
+        return False
+
+    result = (
+        supabase.table("telegram_link_codes")
+        .select("*")
+        .eq("code", code)
+        .eq("used", False)
+        .gt("expires_at", now().isoformat())
+        .limit(1)
+        .execute()
+    )
+
+    if not result.data:
+        return False
+
+    link_code = result.data[0]
+    user_id = link_code["user_id"]
+
+    existing = (
+        supabase.table("telegram_accounts")
+        .select("id")
+        .eq("telegram_user_id", tg_id)
+        .limit(1)
+        .execute()
+    )
+
+    if existing.data:
+        return False
+
+    account_for_user = (
+        supabase.table("telegram_accounts")
+        .select("id")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+
+    if account_for_user.data:
+        return False
+
+    try:
+        supabase.table("telegram_accounts").insert({
+            "user_id": user_id,
+            "telegram_user_id": tg_id,
+        }).execute()
+
+        supabase.table("telegram_link_codes").update({
+            "used": True,
+        }).eq("id", link_code["id"]).execute()
+
+        return True
+
+    except Exception:
+        return False
 
 
 def disconnect(tg_id):
-    TelegramAccount.query.filter_by(
-        telegram_user_id=tg_id
-    ).delete()
-
-    db.session.commit()
+    supabase.table("telegram_accounts").delete().eq(
+        "telegram_user_id", tg_id
+    ).execute()
 
 
-def own(u, app_id):
-    return Application.query.filter_by(
-        id=app_id,
-        user_id=u.id
-    ).first()
+def own(user, app_id):
+    result = (
+        supabase.table("applications")
+        .select("*")
+        .eq("id", app_id)
+        .eq("user_id", user.id)
+        .limit(1)
+        .execute()
+    )
+
+    return obj(result.data[0]) if result.data else None
 
 
 def last_change(application):
-    return max(
-        (history.changed_at for history in application.history),
-        default=application.created_at
+    value = (
+        getattr(application, "updated_at", None)
+        or getattr(application, "created_at", None)
     )
 
+    return parse_datetime(value) if value else now()
 
-def summary_text(u):
-    rows = (
-        db.session.query(
-            Application.status,
-            func.count()
-        )
-        .filter_by(user_id=u.id)
-        .group_by(Application.status)
-        .all()
+
+def summary_text(user):
+    result = (
+        supabase.table("applications")
+        .select("status")
+        .eq("user_id", user.id)
+        .execute()
     )
 
-    counts = dict(rows)
+    counts = {}
+
+    for row in result.data:
+        status = row.get("status", "Wishlist")
+        counts[status] = counts.get(status, 0) + 1
 
     recent = (
-        Application.query
-        .filter_by(user_id=u.id)
-        .order_by(Application.created_at.desc())
+        supabase.table("applications")
+        .select("*")
+        .eq("user_id", user.id)
+        .order("created_at", desc=True)
         .limit(5)
-        .all()
+        .execute()
     )
 
+    total = sum(counts.values())
+    active = sum(counts.get(status, 0) for status in IN_PROGRESS)
+
+    lines = [
+        f"Ringkasan lamaran {user_name(user)}",
+        f"Total: {total}",
+        f"Dalam proses: {active}",
+        f"Interview: {counts.get('Interview', 0)}",
+        f"Diterima: {counts.get('Accepted', 0)}",
+        f"Ditolak: {counts.get('Rejected', 0)}",
+        "",
+        "Terbaru:",
+    ]
+
+    lines.extend(
+        f"- {row['position']} @ {row['company_name']} [{row['status']}]"
+        for row in recent.data
+    )
+
+    if not recent.data:
+        lines.append("Belum ada lamaran.")
+
+    return "\n".join(lines)
+
+
+def applications_text(user):
     result = (
-        f"Ringkasan lamaran {u.name}\n"
-        f"Total: {sum(counts.values())}\n"
-        f"Dalam proses: {sum(counts.get(s, 0) for s in IN_PROGRESS)}\n"
-        f"Interview: {counts.get('Interview', 0)}\n"
-        f"Diterima: {counts.get('Accepted', 0)}\n"
-        f"Ditolak: {counts.get('Rejected', 0)}\n\n"
-        "Terbaru:\n"
-    )
-
-    return result + (
-        "\n".join(
-            f"- {a.position} @ {a.company_name} [{a.status}]"
-            for a in recent
-        )
-        or "Belum ada lamaran."
-    )
-
-
-def applications_text(u):
-    rows = (
-        Application.query
-        .filter_by(user_id=u.id)
-        .order_by(Application.created_at.desc())
+        supabase.table("applications")
+        .select("*")
+        .eq("user_id", user.id)
+        .order("created_at", desc=True)
         .limit(20)
-        .all()
+        .execute()
     )
 
-    if not rows:
+    if not result.data:
         return "Belum ada lamaran."
 
     return "Lamaran (20 terbaru):\n" + "\n".join(
-        f"- {a.position} @ {a.company_name} [{a.status}]"
-        for a in rows
+        f"- {row['position']} @ {row['company_name']} [{row['status']}]"
+        for row in result.data
     )
 
 
-def find_apps(u, q):
-    search = f"%{q}%"
-
-    return (
-        Application.query
-        .filter(
-            Application.user_id == u.id,
-            or_(
-                Application.company_name.ilike(search),
-                Application.position.ilike(search)
-            )
+def find_apps(user, query):
+    result = (
+        supabase.table("applications")
+        .select("*")
+        .eq("user_id", user.id)
+        .or_(
+            f"company_name.ilike.%{query}%,position.ilike.%{query}%"
         )
         .limit(8)
-        .all()
+        .execute()
     )
 
+    return [obj(row) for row in result.data]
 
-def status_text(a):
-    history = "\n".join(
-        f"  {item.changed_at.strftime('%d %b %Y')}: "
-        f"{item.from_status or 'dibuat'} -> {item.to_status}"
-        for item in a.history
-    )
+
+def status_text(application):
+    changed = last_change(application)
 
     return (
-        f"{a.position} @ {a.company_name}\n"
-        f"Status: {a.status}\n"
-        f"Tanggal melamar: {a.applied_date or '-'}\n"
-        f"Riwayat:\n{history}"
+        f"{application.position} @ {application.company_name}\n"
+        f"Status: {application.status}\n"
+        f"Tanggal melamar: {application.applied_date or '-'}\n"
+        f"Terakhir diperbarui: {changed.strftime('%d %b %Y')}\n"
+        "Riwayat perubahan status belum tersedia."
     )
 
 
-def upcoming_text(u):
+def upcoming_text(user):
     current = now()
     items = []
 
     events = (
-        Event.query
-        .filter(
-            Event.user_id == u.id,
-            Event.starts_at >= current
-        )
-        .order_by(Event.starts_at)
+        supabase.table("events")
+        .select("*")
+        .eq("user_id", user.id)
+        .gte("starts_at", current.isoformat())
+        .order("starts_at")
         .limit(10)
-        .all()
+        .execute()
     )
 
-    for event in events:
+    for event in events.data:
+        starts = parse_datetime(event["starts_at"])
+
         items.append((
-            event.starts_at,
-            f"{fdt(event.starts_at)} - "
-            f"{event.event_type}: {event.title}"
+            starts,
+            f"{fdt(starts)} - {event['event_type']}: {event['title']}",
         ))
 
-    deadlines = Application.query.filter(
-        Application.user_id == u.id,
-        Application.status == "Wishlist",
-        Application.deadline >= current.date()
-    ).all()
+    deadlines = (
+        supabase.table("applications")
+        .select("*")
+        .eq("user_id", user.id)
+        .eq("status", "Wishlist")
+        .not_.is_("deadline", "null")
+        .gte("deadline", current.date().isoformat())
+        .execute()
+    )
 
-    for application in deadlines:
+    for application in deadlines.data:
+        deadline = parse_date(application["deadline"])
+
         items.append((
             datetime.combine(
-                application.deadline,
-                datetime.min.time()
+                deadline,
+                time.min,
+                tzinfo=ZoneInfo(config.TZ),
             ),
-            f"{application.deadline:%d %b %Y} - Deadline: "
-            f"{application.position} @ {application.company_name}"
+            f"{deadline:%d %b %Y} - Deadline: "
+            f"{application['position']} @ {application['company_name']}",
         ))
 
-    for application in followup_apps(u):
+    for application in followup_apps(user):
         items.append((
             current,
             f"Sekarang - Follow-up: "
-            f"{application.position} @ {application.company_name}"
+            f"{application.position} @ {application.company_name}",
         ))
 
     items.sort(key=lambda item: item[0])
@@ -240,28 +391,34 @@ def upcoming_text(u):
         return "Tidak ada aktivitas mendatang."
 
     return "Aktivitas mendatang:\n" + "\n".join(
-        f"- {description}"
-        for _, description in items
+        f"- {description}" for _, description in items
     )
 
 
-def followup_apps(u, days=7):
+def followup_apps(user, days=7):
     cutoff = now() - timedelta(days=days)
 
-    applications = Application.query.filter(
-        Application.user_id == u.id,
-        Application.status.in_(IN_PROGRESS)
-    ).all()
+    result = (
+        supabase.table("applications")
+        .select("*")
+        .eq("user_id", user.id)
+        .in_("status", IN_PROGRESS)
+        .execute()
+    )
 
-    return [
-        application
-        for application in applications
-        if last_change(application) <= cutoff
-    ]
+    rows = []
+
+    for row in result.data:
+        application = obj(row)
+
+        if last_change(application) <= cutoff:
+            rows.append(application)
+
+    return rows
 
 
-def followups_text(u):
-    rows = followup_apps(u)
+def followups_text(user):
+    rows = followup_apps(user)
 
     if not rows:
         return "Tidak ada follow-up yang tertunda."
@@ -269,60 +426,85 @@ def followups_text(u):
     return (
         "Perlu follow-up (tanpa kabar >7 hari):\n"
         + "\n".join(
-            f"- {a.position} @ {a.company_name} [{a.status}]"
-            for a in rows
+            f"- {application.position} @ "
+            f"{application.company_name} [{application.status}]"
+            for application in rows
         )
     )
 
 
-def pending_items(u, limit=5):
-    return (
-        ChecklistItem.query
-        .filter_by(user_id=u.id, done=False)
-        .order_by(ChecklistItem.id)
+def pending_items(user, limit=5):
+    result = (
+        supabase.table("checklist_items")
+        .select("*")
+        .eq("user_id", user.id)
+        .eq("done", False)
+        .order("created_at")
         .limit(limit)
-        .all()
+        .execute()
+    )
+
+    return [obj(row) for row in result.data]
+
+
+def prefs(user):
+    result = (
+        supabase.table("user_preferences")
+        .select("*")
+        .eq("user_id", user.id)
+        .limit(1)
+        .execute()
+    )
+
+    if result.data:
+        preference = result.data[0]
+    else:
+        inserted = (
+            supabase.table("user_preferences")
+            .insert({
+                "user_id": user.id,
+                **DEFAULT_PREFERENCES,
+            })
+            .execute()
+        )
+
+        preference = inserted.data[0]
+
+    preference = dict(preference)
+    preference["reminder_days"] = reminder_days(preference)
+
+    return SimpleNamespace(
+        **preference,
+        to_dict=lambda: preference,
     )
 
 
-def prefs(u):
-    preference = UserPreference.query.filter_by(
-        user_id=u.id
-    ).first()
-
-    if not preference:
-        preference = UserPreference(user_id=u.id)
-        db.session.add(preference)
-        db.session.commit()
-
-    return preference
-
-
-def reminders_text(u):
-    preference = prefs(u).to_dict()
+def reminders_text(user):
+    preference = prefs(user).to_dict()
 
     events = (
-        Event.query
-        .filter(
-            Event.user_id == u.id,
-            Event.starts_at >= now()
-        )
-        .order_by(Event.starts_at)
+        supabase.table("events")
+        .select("*")
+        .eq("user_id", user.id)
+        .gte("starts_at", now().isoformat())
+        .order("starts_at")
         .limit(5)
-        .all()
+        .execute()
     )
 
+    days = preference["reminder_days"]
+
     result = (
-        f"Pengingat: H-{', H-'.join(map(str, preference['reminder_days']))} "
+        f"Pengingat: H-{', H-'.join(map(str, days))} "
         f"| notifikasi "
         f"{'aktif' if preference['telegram_notifications'] else 'mati'}\n"
     )
 
-    if events:
+    if events.data:
         result += "Jadwal berikutnya:\n"
         result += "\n".join(
-            f"- {fdt(event.starts_at)} {event.title}"
-            for event in events
+            f"- {fdt(event['starts_at'])} {event['title']}"
+            for event in events.data
         )
     else:
         result += "Belum ada jadwal."
@@ -330,66 +512,108 @@ def reminders_text(u):
     return result
 
 
-def set_status(u, app_id, status):
-    application = own(u, app_id)
+def set_status(user, app_id, status):
+    application = own(user, app_id)
 
     if not application or status not in STATUSES:
         return None
 
-    if application.status != status:
-        log_status(application, status)
-        db.session.commit()
+    result = (
+        supabase.table("applications")
+        .update({
+            "status": status,
+            "updated_at": now().isoformat(),
+        })
+        .eq("id", app_id)
+        .eq("user_id", user.id)
+        .execute()
+    )
 
-    return application
+    return obj(result.data[0]) if result.data else None
 
 
-def add_note(u, app_id, text):
-    application = own(u, app_id)
+def add_note(user, app_id, text):
+    application = own(user, app_id)
 
     if not application:
         return None
 
-    existing_notes = application.notes or ""
-
-    application.notes = (
-        existing_notes
-        + ("\n" if existing_notes else "")
-        + f"[{now():%d %b %Y}] {text.strip()}"
+    existing = (
+        supabase.table("notes")
+        .select("id, content")
+        .eq("user_id", user.id)
+        .eq("application_id", app_id)
+        .eq("category", "General Notes")
+        .limit(1)
+        .execute()
     )
 
-    db.session.commit()
+    timestamp = now().strftime("%d %b %Y")
+    new_content = f"[{timestamp}] {text.strip()}"
+
+    if existing.data:
+        note = existing.data[0]
+        content = note.get("content") or ""
+
+        supabase.table("notes").update({
+            "content": (
+                content + ("\n" if content else "") + new_content
+            ),
+            "updated_at": now().isoformat(),
+        }).eq("id", note["id"]).eq(
+            "user_id", user.id
+        ).execute()
+    else:
+        supabase.table("notes").insert({
+            "user_id": user.id,
+            "application_id": app_id,
+            "title": "Catatan Telegram",
+            "content": new_content,
+            "category": "General Notes",
+        }).execute()
+
     return application
 
 
-def toggle_day(u, day):
-    preference = prefs(u)
+def toggle_day(user, day):
+    if day not in [0, 1, 2, 3, 4, 5, 6, 7, 14, 30]:
+        return
 
-    days = set(preference.to_dict()["reminder_days"]) ^ {day}
+    preference = prefs(user).to_dict()
+    days = set(preference["reminder_days"])
 
-    preference.reminder_days = ",".join(
-        str(value)
-        for value in sorted(days, reverse=True)
-    )
+    if day in days:
+        days.remove(day)
+    else:
+        days.add(day)
 
-    db.session.commit()
-
-
-def toggle_notif(u):
-    preference = prefs(u)
-    preference.telegram_notifications = (
-        not preference.telegram_notifications
-    )
-    db.session.commit()
+    supabase.table("user_preferences").update({
+        "reminder_days": ",".join(
+            str(value) for value in sorted(days, reverse=True)
+        ),
+        "updated_at": now().isoformat(),
+    }).eq("user_id", user.id).execute()
 
 
-def set_time(u, hhmm):
+def toggle_notif(user):
+    preference = prefs(user).to_dict()
+
+    supabase.table("user_preferences").update({
+        "telegram_notifications": not preference["telegram_notifications"],
+        "updated_at": now().isoformat(),
+    }).eq("user_id", user.id).execute()
+
+
+def set_time(user, hhmm):
     try:
         datetime.strptime(hhmm, "%H:%M")
     except ValueError:
         return False
 
-    prefs(u).briefing_time = hhmm
-    db.session.commit()
+    supabase.table("user_preferences").update({
+        "briefing_time": hhmm,
+        "updated_at": now().isoformat(),
+    }).eq("user_id", user.id).execute()
 
     return True
 
@@ -397,102 +621,140 @@ def set_time(u, hhmm):
 def event_text(event, delta):
     when = "HARI INI" if delta == 0 else f"H-{delta}"
 
-    application = (
-        db.session.get(Application, event.application_id)
-        if event.application_id
-        else None
-    )
+    application = None
+
+    if event.get("application_id"):
+        result = (
+            supabase.table("applications")
+            .select("*")
+            .eq("id", event["application_id"])
+            .eq("user_id", event["user_id"])
+            .limit(1)
+            .execute()
+        )
+
+        if result.data:
+            application = result.data[0]
 
     result = (
-        f"Pengingat {when}: {event.event_type}\n"
-        f"{event.title}\n"
+        f"Pengingat {when}: {event['event_type']}\n"
+        f"{event['title']}\n"
     )
 
     if application:
         result += (
-            f"Perusahaan: {application.company_name}\n"
-            f"Posisi: {application.position}\n"
+            f"Perusahaan: {application['company_name']}\n"
+            f"Posisi: {application['position']}\n"
         )
 
     result += (
-        f"Waktu: {fdt(event.starts_at)}\n"
-        f"Lokasi/Link: {event.location or '-'}"
+        f"Waktu: {fdt(event['starts_at'])}\n"
+        f"Lokasi/Link: {event.get('location') or '-'}"
     )
 
     if application:
-        notes = Note.query.filter_by(
-            application_id=application.id,
-            user_id=event.user_id
-        ).all()
+        notes = (
+            supabase.table("notes")
+            .select("id, title")
+            .eq("application_id", application["id"])
+            .eq("user_id", event["user_id"])
+            .execute()
+        )
 
-        if notes:
+        if notes.data:
             result += "\n\nCatatan persiapan:\n"
-            result += "\n".join(
-                f"- {note.title} "
-                f"({sum(1 for item in note.items if item.done)}/{len(note.items)})"
-                for note in notes
-            )
+
+            for note in notes.data:
+                checklist = (
+                    supabase.table("checklist_items")
+                    .select("done")
+                    .eq("note_id", note["id"])
+                    .eq("user_id", event["user_id"])
+                    .execute()
+                )
+
+                done = sum(
+                    1 for item in checklist.data if item["done"]
+                )
+
+                result += (
+                    f"- {note['title']} "
+                    f"({done}/{len(checklist.data)})\n"
+                )
 
     return result
 
 
-def briefing_text(u, current):
-    active = Application.query.filter(
-        Application.user_id == u.id,
-        Application.status.in_(IN_PROGRESS)
-    ).count()
+def briefing_text(user, current):
+    applications = (
+        supabase.table("applications")
+        .select("*")
+        .eq("user_id", user.id)
+        .in_("status", IN_PROGRESS)
+        .execute()
+    )
 
     start = datetime.combine(
         current.date(),
-        datetime.min.time()
+        time.min,
+        tzinfo=ZoneInfo(config.TZ),
     )
 
     end = start + timedelta(days=1)
 
-    today_events = (
-        Event.query
-        .filter(
-            Event.user_id == u.id,
-            Event.starts_at >= start,
-            Event.starts_at < end
-        )
-        .order_by(Event.starts_at)
-        .all()
+    events = (
+        supabase.table("events")
+        .select("*")
+        .eq("user_id", user.id)
+        .gte("starts_at", start.isoformat())
+        .lt("starts_at", end.isoformat())
+        .order("starts_at")
+        .execute()
     )
 
-    deadlines = Application.query.filter(
-        Application.user_id == u.id,
-        Application.status == "Wishlist",
-        Application.deadline >= current.date(),
-        Application.deadline <= current.date() + timedelta(days=3)
-    ).all()
+    deadlines = (
+        supabase.table("applications")
+        .select("*")
+        .eq("user_id", user.id)
+        .eq("status", "Wishlist")
+        .gte("deadline", current.date().isoformat())
+        .lte(
+            "deadline",
+            (current.date() + timedelta(days=3)).isoformat(),
+        )
+        .execute()
+    )
 
-    pending = pending_items(u)
+    pending = pending_items(user)
+
+    followups = followup_apps(user)
 
     return (
-        f"Briefing pagi, {u.name}\n"
-        f"Lamaran aktif: {active}\n\n"
+        f"Briefing pagi, {user_name(user)}\n"
+        f"Lamaran aktif: {len(applications.data)}\n\n"
         "Jadwal hari ini:\n"
         + (
             "\n".join(
-                f"- {event.starts_at:%H:%M} {event.title}"
-                for event in today_events
+                f"- {parse_datetime(event['starts_at']):%H:%M} "
+                f"{event['title']}"
+                for event in events.data
             )
             or "- tidak ada"
         )
         + "\n\nDeadline 3 hari ke depan:\n"
         + (
             "\n".join(
-                f"- {a.deadline:%d %b} {a.position} @ {a.company_name}"
-                for a in deadlines
+                f"- {parse_date(row['deadline']):%d %b} "
+                f"{row['position']} @ {row['company_name']}"
+                for row in deadlines.data
             )
             or "- tidak ada"
         )
         + "\n\nPerlu follow-up:\n"
         + (
             "\n".join(
-                f"- {a.position} @ {a.company_name}"
-                for a in followup_apps(u)
+                f"- {application.position} @ {application.company_name}"
+                for application in followups
             )
             or "- tidak ada"
         )
@@ -505,123 +767,174 @@ def briefing_text(u, current):
 
 
 def due_messages(current=None):
-    """Mengambil pesan pengingat yang jatuh tempo dan belum dikirim."""
+    """Mengambil pengingat yang jatuh tempo dari Supabase."""
 
     current = current or now()
     today = current.date()
     output = []
 
-    for account in TelegramAccount.query.all():
-        user = db.session.get(User, account.user_id)
+    accounts = (
+        supabase.table("telegram_accounts")
+        .select("user_id, telegram_user_id")
+        .execute()
+    )
 
-        if not user:
+    for account in accounts.data:
+        user_id = account["user_id"]
+        chat_id = account["telegram_user_id"]
+
+        preference_result = (
+            supabase.table("user_preferences")
+            .select("*")
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+
+        if preference_result.data:
+            preference = preference_result.data[0]
+        else:
+            preference = DEFAULT_PREFERENCES.copy()
+
+        if not preference.get("telegram_notifications", True):
             continue
 
-        preference = prefs(user)
-
-        if not preference.telegram_notifications:
-            continue
-
-        reminder_days = preference.to_dict()["reminder_days"]
+        days = reminder_days(preference)
 
         def add(key, message):
-            exists = NotificationLog.query.filter_by(
-                user_id=user.id,
-                ref=key
-            ).first()
+            exists = (
+                supabase.table("notification_logs")
+                .select("id")
+                .eq("user_id", user_id)
+                .eq("ref", key)
+                .limit(1)
+                .execute()
+            )
 
-            if not exists:
+            if not exists.data:
                 output.append({
-                    "chat_id": account.telegram_user_id,
-                    "user_id": user.id,
+                    "chat_id": chat_id,
+                    "user_id": user_id,
                     "key": key,
-                    "text": message
+                    "text": message,
                 })
 
-        events = Event.query.filter(
-            Event.user_id == user.id,
-            Event.starts_at >= current
-        ).all()
+        events = (
+            supabase.table("events")
+            .select("*")
+            .eq("user_id", user_id)
+            .gte("starts_at", current.isoformat())
+            .execute()
+        )
 
-        for event in events:
-            delta = (event.starts_at.date() - today).days
+        for event in events.data:
+            starts = parse_datetime(event["starts_at"])
+            delta = (starts.date() - today).days
 
-            if delta in reminder_days:
+            if delta in days:
                 add(
-                    f"ev:{event.id}:d{delta}",
-                    event_text(event, delta)
+                    f"ev:{event['id']}:d{delta}",
+                    event_text(event, delta),
                 )
 
-        applications = Application.query.filter(
-            Application.user_id == user.id,
-            Application.status == "Wishlist",
-            Application.deadline.isnot(None)
-        ).all()
+        applications = (
+            supabase.table("applications")
+            .select("*")
+            .eq("user_id", user_id)
+            .eq("status", "Wishlist")
+            .not_.is_("deadline", "null")
+            .execute()
+        )
 
-        for application in applications:
-            delta = (application.deadline - today).days
+        for application in applications.data:
+            deadline = parse_date(application["deadline"])
+            delta = (deadline - today).days
 
-            if delta in reminder_days:
+            if delta in days:
                 label = "HARI INI" if delta == 0 else f"H-{delta}"
 
                 add(
-                    f"dl:{application.id}:d{delta}",
-                    f"Deadline {label}: "
-                    f"{application.position} @ {application.company_name} "
-                    f"({application.deadline:%d %b %Y})"
+                    f"dl:{application['id']}:d{delta}",
+                    f"Deadline {label}: {application['position']} "
+                    f"@ {application['company_name']} "
+                    f"({deadline:%d %b %Y})",
                 )
+
+        user = SimpleNamespace(
+            id=user_id,
+            name="Pengguna JOBBY",
+        )
 
         for application in followup_apps(user):
             changed = last_change(application)
 
             add(
                 f"fu:{application.id}:{changed:%Y%m%d}",
-                f"Follow-up: {application.position} @ "
-                f"{application.company_name} belum ada kabar sejak "
-                f"{changed:%d %b %Y} (status {application.status})."
+                f"Follow-up: {application.position} "
+                f"@ {application.company_name} belum ada kabar sejak "
+                f"{changed:%d %b %Y} (status {application.status}).",
             )
 
         yesterday = today - timedelta(days=1)
 
-        interviews = Event.query.filter(
-            Event.user_id == user.id,
-            Event.event_type == "Interview"
-        ).all()
+        interviews = (
+            supabase.table("events")
+            .select("*")
+            .eq("user_id", user_id)
+            .eq("event_type", "Interview")
+            .gte(
+                "starts_at",
+                datetime.combine(
+                    yesterday,
+                    time.min,
+                    tzinfo=ZoneInfo(config.TZ),
+                ).isoformat(),
+            )
+            .lt(
+                "starts_at",
+                datetime.combine(
+                    today,
+                    time.min,
+                    tzinfo=ZoneInfo(config.TZ),
+                ).isoformat(),
+            )
+            .execute()
+        )
 
-        for event in interviews:
-            if event.starts_at.date() == yesterday:
+        for event in interviews.data:
+            add(
+                f"fi:{event['id']}",
+                f"Kemarin kamu interview: {event['title']}. "
+                "Sudah kirim email terima kasih/follow-up?",
+            )
+
+        try:
+            briefing_time = datetime.strptime(
+                preference.get("briefing_time", "08:00"),
+                "%H:%M",
+            ).time()
+
+            briefing_at = datetime.combine(
+                today,
+                briefing_time,
+                tzinfo=ZoneInfo(config.TZ),
+            )
+
+            if briefing_at <= current <= briefing_at + timedelta(hours=3):
                 add(
-                    f"fi:{event.id}",
-                    f"Kemarin kamu interview: {event.title}. "
-                    "Sudah kirim email terima kasih/follow-up?"
+                    f"brief:{today}",
+                    briefing_text(user, current),
                 )
 
-        briefing_time = datetime.strptime(
-            preference.briefing_time,
-            "%H:%M"
-        ).time()
-
-        briefing_at = datetime.combine(today, briefing_time)
-
-        if briefing_at <= current <= briefing_at + timedelta(hours=3):
-            add(
-                f"brief:{today}",
-                briefing_text(user, current)
-            )
+        except ValueError:
+            pass
 
     return output
 
 
 def mark_sent(user_id, key):
-    db.session.add(
-        NotificationLog(
-            user_id=user_id,
-            kind=key.split(":")[0],
-            ref=key
-        )
-    )
-
-    try:
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
+    supabase.table("notification_logs").insert({
+        "user_id": user_id,
+        "kind": key.split(":")[0],
+        "ref": key,
+    }).execute()

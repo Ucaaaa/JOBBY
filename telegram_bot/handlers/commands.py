@@ -1,134 +1,465 @@
+
 import re
 from functools import wraps
-from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M, Update
-from telegram.ext import ContextTypes
-from services import data
-from app.models import STATUSES
 
-HELP = ("/summary - ringkasan\n/applications - daftar lamaran\n/status <nama> - cek status\n/upcoming - aktivitas mendatang\n"
-        "/reminders - pengingat\n/update - ubah status / tambah catatan\n/followup - daftar follow-up\n"
-        "/settings - pengaturan (mis. /settings 07:30 untuk jam briefing)\n/disconnect - putuskan akun")
+from telegram import (
+    InlineKeyboardButton as B,
+    InlineKeyboardMarkup as M,
+    Update,
+)
+from telegram.ext import ContextTypes
+
+from services import data
+
+
+STATUSES = data.STATUSES
+
+HELP = (
+    "/summary - ringkasan lamaran\n"
+    "/applications - daftar lamaran\n"
+    "/status <nama> - cek status lamaran\n"
+    "/upcoming - aktivitas mendatang\n"
+    "/reminders - pengaturan pengingat\n"
+    "/update - ubah status atau tambah catatan\n"
+    "/followup - daftar follow-up\n"
+    "/settings - pengaturan notifikasi\n"
+    "/settings 07:30 - ubah jam briefing\n"
+    "/disconnect - putuskan akun"
+)
 
 
 async def reply(update, text, kb=None):
-    await update.effective_message.reply_text(text[:4000], reply_markup=kb)
+    message = update.effective_message
+
+    if message:
+        await message.reply_text(
+            str(text)[:4000],
+            reply_markup=kb,
+        )
 
 
 def linked(fn):
     @wraps(fn)
-    async def w(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        with data.ctx():
-            u = data.user_for(update.effective_user.id)
-            if not u:
-                return await reply(update, "Akun belum terhubung. Buat kode di website JOBBY (menu Telegram), lalu kirim /start KODE.")
-            return await fn(update, context, u)
-    return w
+    async def wrapper(
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+    ):
+        user = data.user_for(update.effective_user.id)
+
+        if not user:
+            return await reply(
+                update,
+                "Akun belum terhubung.\n\n"
+                "Buka website JOBBY, masuk ke menu Telegram, "
+                "buat kode koneksi, lalu kirim /start KODE.",
+            )
+
+        return await fn(update, context, user)
+
+    return wrapper
 
 
 async def start(update, context):
-    with data.ctx():
-        tg = update.effective_user.id
-        if context.args:
-            ok, msg = data.link(context.args[0], tg)
-            return await reply(update, ("Akun terhubung ke JOBBY. Ketik /help untuk perintah." if ok else msg))
-        u = data.user_for(tg)
-        await reply(update, f"Halo {u.name}! Ketik /help." if u else "Halo, aku JOBBY Assistant. Hubungkan akunmu: buat kode di website lalu kirim /start KODE.")
+    telegram_id = update.effective_user.id
+
+    if context.args:
+        code = context.args[0].strip()
+
+        if not re.fullmatch(r"\d{6}", code):
+            return await reply(
+                update,
+                "Kode harus terdiri dari 6 angka. "
+                "Buat kode baru melalui menu Telegram di website JOBBY.",
+            )
+
+        success = data.link(code, telegram_id)
+
+        if success:
+            return await reply(
+                update,
+                "Akun berhasil terhubung ke JOBBY!\n\n"
+                "Ketik /help untuk melihat daftar perintah.",
+            )
+
+        return await reply(
+            update,
+            "Kode tidak valid, sudah digunakan, atau kedaluwarsa.\n"
+            "Pastikan kamu menggunakan kode terbaru dari website JOBBY.",
+        )
+
+    user = data.user_for(telegram_id)
+
+    if user:
+        return await reply(
+            update,
+            f"Halo {user.name}! Akun JOBBY kamu sudah terhubung.\n"
+            "Ketik /help untuk melihat daftar perintah.",
+        )
+
+    await reply(
+        update,
+        "Halo! Aku JOBBY Assistant.\n\n"
+        "Untuk menghubungkan akun:\n"
+        "1. Buka website JOBBY.\n"
+        "2. Masuk ke menu Telegram.\n"
+        "3. Buat kode koneksi.\n"
+        "4. Kirim /start KODE ke bot ini.",
+    )
 
 
-async def help_(update, context): await reply(update, HELP)
+async def help_(update, context):
+    await reply(update, HELP)
 
 
 @linked
-async def summary(update, context, u): await reply(update, data.summary_text(u))
+async def summary(update, context, user):
+    await reply(update, data.summary_text(user))
+
+
 @linked
-async def applications(update, context, u): await reply(update, data.applications_text(u))
+async def applications(update, context, user):
+    await reply(update, data.applications_text(user))
+
+
 @linked
-async def upcoming(update, context, u): await reply(update, data.upcoming_text(u))
+async def upcoming(update, context, user):
+    await reply(update, data.upcoming_text(user))
+
+
 @linked
-async def reminders(update, context, u): await reply(update, data.reminders_text(u))
+async def reminders(update, context, user):
+    await reply(update, data.reminders_text(user))
+
+
 @linked
-async def followup(update, context, u): await reply(update, data.followups_text(u))
+async def followup(update, context, user):
+    await reply(update, data.followups_text(user))
 
 
 def app_buttons(rows, prefix):
-    return M([[B(f"{a.position} @ {a.company_name}", callback_data=f"{prefix}:{a.id}")] for a in rows])
+    buttons = []
+
+    for application in rows:
+        label = (
+            f"{application.position} @ {application.company_name}"
+        )
+
+        buttons.append([
+            B(
+                label[:55],
+                callback_data=f"{prefix}:{application.id}",
+            )
+        ])
+
+    return M(buttons)
 
 
 @linked
-async def status(update, context, u):
-    q = " ".join(context.args)
-    if not q: return await reply(update, "Contoh: /status Gojek")
-    rows = data.find_apps(u, q)
-    if not rows: return await reply(update, "Tidak ada lamaran yang cocok.")
-    if len(rows) == 1: return await send_status(update, rows[0])
-    await reply(update, "Ada beberapa hasil, pilih satu:", app_buttons(rows, "st"))
+async def status(update, context, user):
+    query = " ".join(context.args).strip()
+
+    if not query:
+        return await reply(
+            update,
+            "Contoh penggunaan:\n/status Gojek",
+        )
+
+    rows = data.find_apps(user, query)
+
+    if not rows:
+        return await reply(
+            update,
+            "Tidak ada lamaran yang cocok dengan pencarian tersebut.",
+        )
+
+    if len(rows) == 1:
+        return await send_status(update, rows[0])
+
+    await reply(
+        update,
+        "Ada beberapa hasil. Pilih lamaran:",
+        app_buttons(rows, "st"),
+    )
 
 
-async def send_status(update, a):
-    await reply(update, data.status_text(a), M([[B("Tambah catatan", callback_data=f"nt:{a.id}"), B("Ubah status", callback_data=f"up:{a.id}")]]))
+async def send_status(update, application):
+    keyboard = M([
+        [
+            B(
+                "Tambah catatan",
+                callback_data=f"nt:{application.id}",
+            ),
+            B(
+                "Ubah status",
+                callback_data=f"up:{application.id}",
+            ),
+        ]
+    ])
+
+    await reply(
+        update,
+        data.status_text(application),
+        keyboard,
+    )
 
 
 @linked
-async def update_cmd(update, context, u):
-    rows = data.find_apps(u, " ".join(context.args)) if context.args else data.Application.query.filter_by(user_id=u.id).order_by(data.Application.created_at.desc()).limit(8).all()
-    await reply(update, "Pilih lamaran:" if rows else "Tidak ada lamaran.", app_buttons(rows, "up") if rows else None)
+async def update_cmd(update, context, user):
+    query = " ".join(context.args).strip()
+
+    if query:
+        rows = data.find_apps(user, query)
+    else:
+        rows = data.latest_apps(user, 8)
+
+    if not rows:
+        return await reply(
+            update,
+            "Tidak ada lamaran yang ditemukan.",
+        )
+
+    await reply(
+        update,
+        "Pilih lamaran yang ingin diperbarui:",
+        app_buttons(rows, "up"),
+    )
 
 
 @linked
-async def settings(update, context, u):
+async def settings(update, context, user):
     if context.args:
-        ok = data.set_time(u, context.args[0])
-        if not ok: return await reply(update, "Format jam: /settings 07:30")
-    await show_settings(update, u)
+        success = data.set_time(user, context.args[0])
+
+        if not success:
+            return await reply(
+                update,
+                "Format jam tidak valid.\n"
+                "Contoh: /settings 07:30",
+            )
+
+    await show_settings(update, user)
 
 
-async def show_settings(update, u):
-    p = data.prefs(u).to_dict()
-    kb = M([[B(f"{'✅' if d in p['reminder_days'] else '⬜'} H-{d}", callback_data=f"rd:{d}") for d in (3, 1, 0)],
-            [B(f"Notifikasi: {'aktif' if p['telegram_notifications'] else 'mati'}", callback_data="rd:n")]])
-    await reply(update, f"Pengaturan\nBriefing harian: {p['briefing_time']}\nPengingat: H-{', H-'.join(map(str, p['reminder_days'])) or 'tidak ada'}", kb)
+async def show_settings(update, user):
+    preference = data.prefs(user).to_dict()
+    days = preference["reminder_days"]
+
+    keyboard = M([
+        [
+            B(
+                f"{'✅' if day in days else '⬜'} H-{day}",
+                callback_data=f"rd:{day}",
+            )
+            for day in (3, 1, 0)
+        ],
+        [
+            B(
+                (
+                    "Notifikasi: aktif"
+                    if preference["telegram_notifications"]
+                    else "Notifikasi: mati"
+                ),
+                callback_data="rd:n",
+            )
+        ],
+    ])
+
+    await reply(
+        update,
+        "Pengaturan JOBBY\n\n"
+        f"Briefing harian: {preference['briefing_time']}\n"
+        f"Pengingat: "
+        f"{', '.join('H-' + str(day) for day in days) if days else 'tidak ada'}\n"
+        f"Notifikasi: "
+        f"{'aktif' if preference['telegram_notifications'] else 'mati'}",
+        keyboard,
+    )
 
 
 @linked
-async def disconnect(update, context, u):
+async def disconnect(update, context, user):
     data.disconnect(update.effective_user.id)
-    await reply(update, "Akun diputuskan. Kamu bisa menghubungkan lagi kapan saja dengan kode baru.")
+
+    context.user_data.clear()
+
+    await reply(
+        update,
+        "Akun JOBBY berhasil diputuskan.\n"
+        "Kamu bisa menghubungkan kembali kapan saja "
+        "dengan kode baru dari website.",
+    )
 
 
 @linked
-async def callback(update, context, u):
-    q = update.callback_query; await q.answer()
-    kind, _, val = q.data.partition(":")
+async def callback(update, context, user):
+    query = update.callback_query
+    await query.answer()
+
+    kind, _, value = query.data.partition(":")
+
     if kind == "st":
-        a = data.own(u, int(val))
-        return await send_status(update, a) if a else await reply(update, "Lamaran tidak ditemukan.")
+        application = data.own(user, value)
+
+        if not application:
+            return await reply(
+                update,
+                "Lamaran tidak ditemukan.",
+            )
+
+        return await send_status(update, application)
+
     if kind == "up":
-        kb = M([[B(s, callback_data=f"us:{val}:{i}")] for i, s in enumerate(STATUSES)])
-        return await reply(update, "Pilih status baru:", kb)
+        application = data.own(user, value)
+
+        if not application:
+            return await reply(
+                update,
+                "Lamaran tidak ditemukan.",
+            )
+
+        keyboard = M([
+            [
+                B(
+                    status,
+                    callback_data=f"us:{value}:{index}",
+                )
+            ]
+            for index, status in enumerate(STATUSES)
+        ])
+
+        return await reply(
+            update,
+            (
+                f"Pilih status baru untuk:\n"
+                f"{application.position} @ {application.company_name}"
+            ),
+            keyboard,
+        )
+
     if kind == "us":
-        i, idx = val.split(":")
-        a = data.set_status(u, int(i), STATUSES[int(idx)])
-        return await reply(update, f"Status {a.position} @ {a.company_name} sekarang: {a.status}" if a else "Gagal memperbarui.")
+        try:
+            application_id, index = value.rsplit(":", 1)
+            index = int(index)
+
+            if index < 0 or index >= len(STATUSES):
+                raise ValueError
+        except ValueError:
+            return await reply(
+                update,
+                "Pilihan status tidak valid.",
+            )
+
+        application = data.set_status(
+            user,
+            application_id,
+            STATUSES[index],
+        )
+
+        if not application:
+            return await reply(
+                update,
+                "Gagal memperbarui status. "
+                "Pastikan lamaran masih tersedia.",
+            )
+
+        return await reply(
+            update,
+            f"Status berhasil diperbarui!\n\n"
+            f"{application.position} @ {application.company_name}\n"
+            f"Status sekarang: {application.status}",
+        )
+
     if kind == "nt":
-        context.user_data["note_for"] = int(val)
-        return await reply(update, "Kirim catatan singkat (hasil interview/assessment dll.) sebagai pesan berikutnya.")
+        application = data.own(user, value)
+
+        if not application:
+            return await reply(
+                update,
+                "Lamaran tidak ditemukan.",
+            )
+
+        context.user_data["note_for"] = value
+
+        return await reply(
+            update,
+            "Kirim catatan singkat sebagai pesan berikutnya.\n\n"
+            "Contoh: HR menghubungi untuk jadwal interview.",
+        )
+
     if kind == "rd":
-        data.toggle_notif(u) if val == "n" else data.toggle_day(u, int(val))
-        await show_settings(update, u)
+        if value == "n":
+            data.toggle_notif(user)
+        else:
+            try:
+                data.toggle_day(user, int(value))
+            except ValueError:
+                return await reply(
+                    update,
+                    "Pengaturan pengingat tidak valid.",
+                )
+
+        return await show_settings(update, user)
 
 
 async def text(update, context):
-    """Pesan biasa: kode linking (belum terhubung) atau catatan (setelah menekan Tambah catatan)."""
-    with data.ctx():
-        tg, msg = update.effective_user.id, (update.message.text or "").strip()
-        u = data.user_for(tg)
-        if not u:
-            if re.fullmatch(r"[A-Za-z0-9]{6}", msg):
-                ok, m = data.link(msg, tg)
-                return await reply(update, "Akun terhubung ke JOBBY. Ketik /help." if ok else m)
-            return await reply(update, "Kirim kode linking dari website, atau /start.")
-        app_id = context.user_data.pop("note_for", None)
-        if app_id:
-            a = data.add_note(u, app_id, msg)
-            return await reply(update, "Catatan disimpan ke lamaran." if a else "Lamaran tidak ditemukan.")
-        await reply(update, "Ketik /help untuk daftar perintah.")
+    """Menangani kode koneksi dan catatan lamaran."""
+
+    telegram_id = update.effective_user.id
+    message = (update.effective_message.text or "").strip()
+
+    user = data.user_for(telegram_id)
+
+    if not user:
+        if re.fullmatch(r"\d{6}", message):
+            success = data.link(message, telegram_id)
+
+            if success:
+                return await reply(
+                    update,
+                    "Akun berhasil terhubung ke JOBBY!\n"
+                    "Ketik /help untuk melihat daftar perintah.",
+                )
+
+            return await reply(
+                update,
+                "Kode tidak valid, sudah digunakan, atau kedaluwarsa. "
+                "Buat kode baru melalui website JOBBY.",
+            )
+
+        return await reply(
+            update,
+            "Akun belum terhubung.\n"
+            "Kirim kode koneksi dari website atau gunakan /start.",
+        )
+
+    application_id = context.user_data.pop(
+        "note_for",
+        None,
+    )
+
+    if application_id:
+        if not message:
+            return await reply(
+                update,
+                "Catatan tidak boleh kosong.",
+            )
+
+        application = data.add_note(
+            user,
+            application_id,
+            message,
+        )
+
+        return await reply(
+            update,
+            (
+                "Catatan berhasil disimpan ke lamaran JOBBY."
+                if application
+                else "Lamaran tidak ditemukan. Catatan gagal disimpan."
+            ),
+        )
+
+    await reply(
+        update,
+        "Pesan diterima. Ketik /help untuk melihat daftar perintah.",
+    )
