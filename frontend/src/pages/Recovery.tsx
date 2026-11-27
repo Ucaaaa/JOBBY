@@ -2,10 +2,16 @@
 import { FormEvent, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  ArrowLeft, ArrowRight, Mail, LockKeyhole,
-  Eye, EyeOff, ShieldCheck, Sparkles
+  ArrowLeft,
+  ArrowRight,
+  Mail,
+  LockKeyhole,
+  Eye,
+  EyeOff,
+  ShieldCheck,
+  Sparkles,
 } from "lucide-react";
-import { api } from "../api";
+import { supabase } from "../supabase";
 import { Win } from "../components/ui";
 
 export default function Recovery({
@@ -18,7 +24,6 @@ export default function Recovery({
 
   const [v, setV] = useState("");
   const [msg, setMsg] = useState("");
-  const [link, setLink] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -29,32 +34,47 @@ export default function Recovery({
     e.preventDefault();
     setErr("");
     setMsg("");
-    setLink("");
     setBusy(true);
 
     try {
       if (isForgot) {
-        const d = await api("/auth/forgot-password", {
-          method: "POST",
-          body: { email: v },
+        const { error } = await supabase.auth.resetPasswordForEmail(v, {
+          redirectTo: `${window.location.origin}/reset-password`,
         });
 
-        setMsg(d.message);
-        if (d.dev_reset_link) setLink(d.dev_reset_link);
-      } else {
-        const token = sp.get("token");
+        if (error) throw error;
 
-        if (!token) {
-          throw new Error("Token reset tidak ditemukan. Silakan minta tautan reset password yang baru.");
+        setMsg(
+          "Instruksi reset password telah dikirim ke email kamu. Periksa inbox atau folder spam."
+        );
+      } else {
+        const {
+          data: { session },
+          error: sessionError,
+        } = await supabase.auth.getSession();
+
+        if (sessionError) throw sessionError;
+
+        const hasRecoverySession =
+          session?.user?.recovery_sent_at ||
+          sp.get("type") === "recovery" ||
+          window.location.hash.includes("type=recovery");
+
+        if (!session || !hasRecoverySession) {
+          throw new Error(
+            "Sesi reset password tidak ditemukan atau sudah kedaluwarsa. Silakan minta tautan reset password yang baru."
+          );
         }
 
-        await api("/auth/reset-password", {
-          method: "POST",
-          body: {
-            token,
-            new_password: v,
-          },
+        if (v.length < 8) {
+          throw new Error("Password baru minimal 8 karakter.");
+        }
+
+        const { error } = await supabase.auth.updateUser({
+          password: v,
         });
+
+        if (error) throw error;
 
         nav("/login", {
           replace: true,
@@ -142,9 +162,7 @@ export default function Recovery({
                   minLength={isForgot ? undefined : 8}
                   autoComplete={isForgot ? "email" : "new-password"}
                   placeholder={
-                    isForgot
-                      ? "nama@email.com"
-                      : "Minimal 8 karakter"
+                    isForgot ? "nama@email.com" : "Minimal 8 karakter"
                   }
                 />
 
@@ -153,9 +171,17 @@ export default function Recovery({
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-choc/45 hover:text-choc"
-                    aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}
+                    aria-label={
+                      showPassword
+                        ? "Sembunyikan password"
+                        : "Tampilkan password"
+                    }
                   >
-                    {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                    {showPassword ? (
+                      <EyeOff size={17} />
+                    ) : (
+                      <Eye size={17} />
+                    )}
                   </button>
                 )}
               </div>
@@ -168,34 +194,23 @@ export default function Recovery({
             </label>
 
             {err && (
-              <div role="alert" className="rounded-xl border border-coral/30 bg-coral/10 p-3 text-xs leading-relaxed text-choc">
+              <div
+                role="alert"
+                className="rounded-xl border border-coral/30 bg-coral/10 p-3 text-xs leading-relaxed text-choc"
+              >
                 {err}
               </div>
             )}
 
             {msg && (
-              <div role="status" className="rounded-xl border border-meadow bg-meadow/20 p-3 text-xs leading-relaxed text-choc">
+              <div
+                role="status"
+                className="rounded-xl border border-meadow bg-meadow/20 p-3 text-xs leading-relaxed text-choc"
+              >
                 <div className="flex items-center gap-2 font-extrabold">
                   <ShieldCheck size={16} /> Permintaan berhasil
                 </div>
                 <p className="mt-1">{msg}</p>
-              </div>
-            )}
-
-            {link && (
-              <div className="rounded-xl border-2 border-choc bg-butter/60 p-3">
-                <p className="mb-2 text-[10px] font-extrabold uppercase tracking-wider text-choc/60">
-                  Development mode
-                </p>
-                <p className="mb-3 text-xs leading-relaxed text-choc/65">
-                  Layanan email belum dikonfigurasi. Gunakan tautan reset berikut untuk melanjutkan.
-                </p>
-                <a
-                  className="flex items-center justify-center gap-2 rounded-xl border-2 border-choc bg-paper px-3 py-2 text-xs font-extrabold text-choc transition hover:bg-coral hover:text-white"
-                  href={link.replace(/^https?:\/\/[^/]+/, "")}
-                >
-                  Buka link reset <ArrowRight size={14} />
-                </a>
               </div>
             )}
 

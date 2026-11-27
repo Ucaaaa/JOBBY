@@ -1,4 +1,6 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
+
+import { useCallback, useEffect, useState } from "react";
+import type { ChangeEvent, FormEvent } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -10,7 +12,8 @@ import {
   X,
   Pencil,
 } from "lucide-react";
-import { api } from "../api";
+import { supabase } from "../supabase";
+import { useAuth } from "../contexts/Auth";
 import { Win } from "../components/ui";
 
 const TYPES = [
@@ -31,16 +34,68 @@ const TYPE_COLORS: Record<string, string> = {
   Other: "bg-[#E8E0D6] text-choc border-choc/20",
 };
 
+type CalendarEvent = {
+  id: string;
+  user_id: string;
+  application_id: string | null;
+  title: string;
+  event_type: string;
+  starts_at: string;
+  location: string | null;
+  description: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+type EventForm = {
+  id?: string;
+  title: string;
+  event_type: string;
+  date: string;
+  time: string;
+  location: string;
+  description: string;
+};
+
 const pad = (n: number) => String(n).padStart(2, "0");
 
 const iso = (date: Date) =>
   `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
+const getLocalDate = (value: string) => {
+  const date = new Date(value);
+
+  return iso(date);
+};
+
+const getLocalTime = (value: string) => {
+  const date = new Date(value);
+
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
+
+const toISOString = (date: string, time: string) => {
+  const [year, month, day] = date.split("-").map(Number);
+  const [hours, minutes] = time.split(":").map(Number);
+
+  return new Date(
+    year,
+    month - 1,
+    day,
+    hours,
+    minutes,
+    0,
+    0,
+  ).toISOString();
+};
+
 export default function CalendarPage() {
+  const { user } = useAuth();
+
   const [cur, setCur] = useState(new Date());
   const [view, setView] = useState<"month" | "week">("month");
-  const [events, setEvents] = useState<any[]>([]);
-  const [form, setForm] = useState<any | null>(null);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [form, setForm] = useState<EventForm | null>(null);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -103,14 +158,44 @@ export default function CalendarPage() {
           year: "numeric",
         })}`;
 
-  const load = useCallback(() => {
-    setLoading(true);
+  const load = useCallback(async () => {
+    if (!user) {
+      setEvents([]);
+      return;
+    }
 
-    api(`/events?from=${from}T00:00&to=${to}T23:59`)
-      .then((d) => setEvents(d.events || []))
-      .catch((e) => setErr(e.message))
-      .finally(() => setLoading(false));
-  }, [from, to]);
+    setLoading(true);
+    setErr("");
+
+    const startDate = new Date(range[0]);
+    startDate.setHours(0, 0, 0, 0);
+
+    const endDate = new Date(range[1]);
+    endDate.setDate(endDate.getDate() + 1);
+    endDate.setHours(0, 0, 0, 0);
+
+    try {
+      const { data, error } = await supabase
+        .from("events")
+        .select("*")
+        .eq("user_id", user.id)
+        .gte("starts_at", startDate.toISOString())
+        .lt("starts_at", endDate.toISOString())
+        .order("starts_at", { ascending: true });
+
+      if (error) throw error;
+
+      setEvents((data || []) as CalendarEvent[]);
+    } catch (error) {
+      setErr(
+        error instanceof Error
+          ? error.message
+          : "Gagal memuat agenda.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [user, from, to]);
 
   useEffect(() => {
     load();
@@ -130,7 +215,7 @@ export default function CalendarPage() {
     );
   };
 
-  function blank(date: Date) {
+  function blank(date: Date): EventForm {
     return {
       title: "",
       event_type: "Interview",
@@ -141,71 +226,118 @@ export default function CalendarPage() {
     };
   }
 
-  const edit = (event: any) => {
+  const edit = (event: CalendarEvent) => {
     setErr("");
+
     setForm({
       id: event.id,
       title: event.title,
       event_type: event.event_type,
-      date: event.starts_at.slice(0, 10),
-      time: event.starts_at.slice(11, 16),
+      date: getLocalDate(event.starts_at),
+      time: getLocalTime(event.starts_at),
       location: event.location || "",
       description: event.description || "",
     });
   };
 
-  const save = async (event: FormEvent) => {
+  const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (!user || !form) return;
+
     setErr("");
     setSaving(true);
 
-    const { id, date, time, ...rest } = form;
-
     try {
-      await api(id ? `/events/${id}` : "/events", {
-        method: id ? "PUT" : "POST",
-        body: {
-          ...rest,
-          starts_at: `${date}T${time || "09:00"}`,
-        },
-      });
+      const payload = {
+        title: form.title.trim(),
+        event_type: form.event_type,
+        starts_at: toISOString(form.date, form.time || "09:00"),
+        location: form.location.trim() || null,
+        description: form.description.trim() || null,
+      };
+
+      if (form.id) {
+        const { error } = await supabase
+          .from("events")
+          .update(payload)
+          .eq("id", form.id)
+          .eq("user_id", user.id);
+
+        if (error) throw error;
+      } else {
+        const { error } = await supabase
+          .from("events")
+          .insert({
+            ...payload,
+            user_id: user.id,
+            application_id: null,
+          });
+
+        if (error) throw error;
+      }
 
       setForm(null);
-      load();
+      await load();
     } catch (error) {
-      setErr((error as Error).message);
+      setErr(
+        error instanceof Error
+          ? error.message
+          : "Gagal menyimpan jadwal.",
+      );
     } finally {
       setSaving(false);
     }
   };
 
   const del = async () => {
+    if (!user || !form?.id) return;
+
     if (!window.confirm("Hapus jadwal ini?")) return;
 
     setErr("");
+    setSaving(true);
 
     try {
-      await api(`/events/${form.id}`, {
-        method: "DELETE",
-      });
+      const { error } = await supabase
+        .from("events")
+        .delete()
+        .eq("id", form.id)
+        .eq("user_id", user.id);
+
+      if (error) throw error;
 
       setForm(null);
-      load();
+      await load();
     } catch (error) {
-      setErr((error as Error).message);
+      setErr(
+        error instanceof Error
+          ? error.message
+          : "Gagal menghapus jadwal.",
+      );
+    } finally {
+      setSaving(false);
     }
   };
 
-  const field = (key: string) => ({
+  const field = (key: keyof EventForm) => ({
     value: form?.[key] ?? "",
-    onChange: (e: React.ChangeEvent<any>) =>
-      setForm({ ...form, [key]: e.target.value }),
+    onChange: (
+      e: ChangeEvent<
+        HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+      >,
+    ) =>
+      setForm((current) =>
+        current
+          ? { ...current, [key]: e.target.value }
+          : current,
+      ),
   });
 
   const todayKey = iso(new Date());
 
-  const selectedDateEvents = events.filter((event) =>
-    event.starts_at.startsWith(todayKey),
+  const selectedDateEvents = events.filter(
+    (event) => getLocalDate(event.starts_at) === todayKey,
   );
 
   const closeForm = () => {
@@ -380,8 +512,11 @@ export default function CalendarPage() {
                 }
 
                 const key = iso(date);
+
                 const dayEvents = events
-                  .filter((event) => event.starts_at.startsWith(key))
+                  .filter(
+                    (event) => getLocalDate(event.starts_at) === key,
+                  )
                   .sort((a, b) =>
                     a.starts_at.localeCompare(b.starts_at),
                   );
@@ -434,9 +569,9 @@ export default function CalendarPage() {
                             TYPE_COLORS[event.event_type] ||
                             TYPE_COLORS.Other
                           }`}
-                          title={`${event.starts_at.slice(11, 16)} ${event.title}`}
+                          title={`${getLocalTime(event.starts_at)} ${event.title}`}
                         >
-                          {event.starts_at.slice(11, 16)} {event.title}
+                          {getLocalTime(event.starts_at)} {event.title}
                         </button>
                       ))}
 
@@ -506,7 +641,7 @@ export default function CalendarPage() {
                   <p className="mt-1 flex flex-wrap items-center gap-3 text-xs text-choc/55">
                     <span className="inline-flex items-center gap-1">
                       <Clock3 size={12} />
-                      {event.starts_at.slice(11, 16)}
+                      {getLocalTime(event.starts_at)}
                     </span>
                     {event.location && (
                       <span className="inline-flex items-center gap-1">

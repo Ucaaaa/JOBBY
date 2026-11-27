@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -23,9 +24,10 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { api } from "../api";
+import { supabase } from "../supabase";
 import { useAuth } from "../contexts/Auth";
 import { Badge, Empty, Win } from "../components/ui";
+import { STATUSES } from "../api";
 
 const CHART_COLORS = [
   "#76B9EF",
@@ -70,36 +72,195 @@ const QUICK_ACTIONS = [
   },
 ];
 
+type Summary = {
+  total: number;
+  in_progress: number;
+  interviews: number;
+  accepted: number;
+  rejected: number;
+  by_status: Record<string, number>;
+};
+
+type Application = {
+  id: string;
+  company_name: string;
+  position: string;
+  applied_date: string | null;
+  status: string;
+};
+
+type Event = {
+  id: string;
+  title: string;
+  event_type: string;
+  starts_at: string;
+  location: string | null;
+};
+
+type ChecklistItem = {
+  id: string;
+  text: string;
+};
+
+const EMPTY_SUMMARY: Summary = {
+  total: 0,
+  in_progress: 0,
+  interviews: 0,
+  accepted: 0,
+  rejected: 0,
+  by_status: {},
+};
+
 export default function Overview() {
   const { user } = useAuth();
-  const [s, setS] = useState<any>(null);
-  const [recent, setRecent] = useState<any[]>([]);
-  const [events, setEvents] = useState<any[]>([]);
+
+  const [s, setS] = useState<Summary>(EMPTY_SUMMARY);
+  const [recent, setRecent] = useState<Application[]>([]);
+  const [events, setEvents] = useState<Event[]>([]);
+  const [todo, setTodo] = useState<ChecklistItem[]>([]);
   const [error, setError] = useState("");
-  const [tg, setTg] = useState(false);
-  const [todo, setTodo] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    Promise.all([
-      api("/dashboard/summary"),
-      api("/dashboard/recent-applications"),
-      api("/dashboard/upcoming-events"),
-      api("/telegram/status"),
-      api("/checklists?pending=1"),
-    ])
-      .then(([a, b, c, t, k]) => {
-        setS(a);
-        setRecent(b.applications || []);
-        setEvents(c.events || []);
-        setTg(Boolean(t.connected));
-        setTodo((k.items || []).slice(0, 5));
-      })
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false));
-  }, []);
+    if (!user?.id) {
+      setLoading(false);
+      return;
+    }
+
+    let active = true;
+
+    async function loadDashboard() {
+      setLoading(true);
+      setError("");
+
+      const errors: string[] = [];
+
+      try {
+        const [
+          applicationsResult,
+          recentResult,
+          eventsResult,
+          checklistResult,
+        ] = await Promise.all([
+          supabase
+            .from("applications")
+            .select("id, status")
+            .eq("user_id", user!.id),
+
+          supabase
+            .from("applications")
+            .select(
+              "id, company_name, position, applied_date, status"
+            )
+            .eq("user_id", user!.id)
+            .order("created_at", { ascending: false })
+            .limit(5),
+
+          supabase
+            .from("events")
+            .select("id, title, event_type, starts_at, location")
+            .eq("user_id", user!.id)
+            .gte("starts_at", new Date().toISOString())
+            .order("starts_at", { ascending: true })
+            .limit(5),
+
+          supabase
+            .from("checklist_items")
+            .select("id, text")
+            .eq("user_id", user!.id)
+            .eq("done", false)
+            .order("created_at", { ascending: false })
+            .limit(5),
+        ]);
+
+        if (!active) return;
+
+        if (applicationsResult.error) {
+          errors.push(
+            "Statistik lamaran: " + applicationsResult.error.message
+          );
+        } else {
+          const applications = applicationsResult.data || [];
+
+          const byStatus: Record<string, number> = {};
+
+          STATUSES.forEach((status) => {
+            byStatus[status] = 0;
+          });
+
+          applications.forEach((application) => {
+            const status = application.status;
+
+            byStatus[status] = (byStatus[status] || 0) + 1;
+          });
+
+          const inProgressStatuses = [
+            "Applied",
+            "Document Screening",
+            "Assessment Test",
+            "Interview",
+            "Offering",
+          ];
+
+          setS({
+            total: applications.length,
+            in_progress: applications.filter((application) =>
+              inProgressStatuses.includes(application.status)
+            ).length,
+            interviews: byStatus["Interview"] || 0,
+            accepted: byStatus["Accepted"] || 0,
+            rejected: byStatus["Rejected"] || 0,
+            by_status: byStatus,
+          });
+        }
+
+        if (recentResult.error) {
+          errors.push(
+            "Lamaran terbaru: " + recentResult.error.message
+          );
+        } else {
+          setRecent(recentResult.data || []);
+        }
+
+        if (eventsResult.error) {
+          errors.push(
+            "Jadwal: " + eventsResult.error.message
+          );
+        } else {
+          setEvents(eventsResult.data || []);
+        }
+
+        if (checklistResult.error) {
+          errors.push(
+            "Checklist: " + checklistResult.error.message
+          );
+        } else {
+          setTodo(checklistResult.data || []);
+        }
+
+        setError(errors.join(" | "));
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Gagal memuat dashboard."
+          );
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    loadDashboard();
+
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
 
   const hour = new Date().getHours();
+
   const greet =
     hour < 11
       ? "Selamat pagi"
@@ -111,56 +272,52 @@ export default function Overview() {
 
   const firstName = user?.name?.split(" ")[0] || "there";
 
-  const cards = s
-    ? [
-        {
-          label: "Total lamaran",
-          value: s.total,
-          icon: BriefcaseBusiness,
-          color: "bg-sky-soft",
-          accent: "text-sky-700",
-        },
-        {
-          label: "In progress",
-          value: s.in_progress,
-          icon: Clock3,
-          color: "bg-butter",
-          accent: "text-amber-800",
-        },
-        {
-          label: "Interviews",
-          value: s.interviews,
-          icon: CalendarDays,
-          color: "bg-lav",
-          accent: "text-violet-800",
-        },
-        {
-          label: "Accepted",
-          value: s.accepted,
-          icon: CheckCircle2,
-          color: "bg-meadow/60",
-          accent: "text-emerald-800",
-        },
-        {
-          label: "Rejected",
-          value: s.rejected,
-          icon: TrendingUp,
-          color: "bg-bubble/70",
-          accent: "text-rose-800",
-        },
-      ]
-    : [];
+  const cards = [
+    {
+      label: "Total lamaran",
+      value: s.total,
+      icon: BriefcaseBusiness,
+      color: "bg-sky-soft",
+      accent: "text-sky-700",
+    },
+    {
+      label: "In progress",
+      value: s.in_progress,
+      icon: Clock3,
+      color: "bg-butter",
+      accent: "text-amber-800",
+    },
+    {
+      label: "Interviews",
+      value: s.interviews,
+      icon: CalendarDays,
+      color: "bg-lav",
+      accent: "text-violet-800",
+    },
+    {
+      label: "Accepted",
+      value: s.accepted,
+      icon: CheckCircle2,
+      color: "bg-meadow/60",
+      accent: "text-emerald-800",
+    },
+    {
+      label: "Rejected",
+      value: s.rejected,
+      icon: TrendingUp,
+      color: "bg-bubble/70",
+      accent: "text-rose-800",
+    },
+  ];
 
-  const chart = s
-    ? Object.entries(s.by_status || {}).map(([status, count]) => ({
-        status,
-        count: Number(count),
-      }))
-    : [];
+  const chart = STATUSES.map((status) => ({
+    status,
+    count: s.by_status[status] || 0,
+  }));
 
   const completionRate =
-    s && Number(s.total) > 0
-      ? Math.round((Number(s.accepted) / Number(s.total)) * 100)
+    s.total > 0
+      ? Math.round((s.accepted / s.total) * 100)
       : 0;
 
   return (
@@ -195,6 +352,7 @@ export default function Overview() {
               <Plus size={16} />
               Catat lamaran baru
             </Link>
+
             <Link
               to="/tracker"
               className="inline-flex items-center gap-2 rounded-xl border-2 border-choc bg-white/70 px-4 py-2.5 text-sm font-bold text-choc transition hover:-translate-y-0.5 hover:bg-white"
@@ -225,9 +383,11 @@ export default function Overview() {
         </div>
       )}
 
-      {loading && !s && <Empty text="Menyiapkan career dashboard kamu…" />}
+      {loading && (
+        <Empty text="Menyiapkan career dashboard kamu…" />
+      )}
 
-      {s && (
+      {!loading && (
         <>
           <section>
             <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
@@ -239,6 +399,7 @@ export default function Overview() {
                   Career at a glance
                 </h2>
               </div>
+
               <Link
                 to="/applications"
                 className="text-xs font-bold text-sky-700 hover:underline"
@@ -262,9 +423,11 @@ export default function Overview() {
                       </p>
                       <Icon size={17} className={card.accent} />
                     </div>
+
                     <p className="mt-4 font-head text-4xl font-extrabold text-choc">
-                      {card.value ?? 0}
+                      {card.value}
                     </p>
+
                     <span className="absolute -bottom-5 -right-2 rotate-12 text-5xl font-black text-choc/5">
                       {String(index + 1).padStart(2, "0")}
                     </span>
@@ -286,12 +449,13 @@ export default function Overview() {
                       Distribusi lamaran berdasarkan status
                     </p>
                   </div>
+
                   <span className="rounded-full bg-sky-soft px-3 py-1 text-xs font-bold text-sky-800">
-                    {s.total || 0} total
+                    {s.total} total
                   </span>
                 </div>
 
-                {chart.length === 0 ? (
+                {s.total === 0 ? (
                   <Empty text="Belum ada data statistik untuk ditampilkan." />
                 ) : (
                   <div
@@ -310,6 +474,7 @@ export default function Overview() {
                           vertical={false}
                           strokeDasharray="4 4"
                         />
+
                         <XAxis
                           dataKey="status"
                           tick={{ fontSize: 10, fill: "#49372E" }}
@@ -317,12 +482,14 @@ export default function Overview() {
                           tickLine={false}
                           interval={0}
                         />
+
                         <YAxis
                           allowDecimals={false}
                           tick={{ fontSize: 11, fill: "#49372E" }}
                           axisLine={false}
                           tickLine={false}
                         />
+
                         <Tooltip
                           cursor={{ fill: "#DDF1FF", opacity: 0.5 }}
                           contentStyle={{
@@ -332,6 +499,7 @@ export default function Overview() {
                             fontWeight: 600,
                           }}
                         />
+
                         <Bar dataKey="count" radius={[8, 8, 3, 3]}>
                           {chart.map((entry, index) => (
                             <Cell
@@ -361,6 +529,7 @@ export default function Overview() {
                     <p className="font-head text-2xl font-extrabold text-choc">
                       Keep going!
                     </p>
+
                     <p className="mt-2 text-sm leading-relaxed text-choc/65">
                       Setiap lamaran adalah pengalaman baru. Terus pantau
                       progres dan persiapkan langkah berikutnya.
@@ -372,15 +541,16 @@ export default function Overview() {
                       <span>Accepted applications</span>
                       <span>{completionRate}%</span>
                     </div>
+
                     <div className="h-3 overflow-hidden rounded-full border border-choc/20 bg-white">
                       <div
                         className="h-full rounded-full bg-meadow transition-all"
                         style={{ width: `${completionRate}%` }}
                       />
                     </div>
+
                     <p className="mt-2 text-xs text-choc/60">
-                      {s.accepted || 0} dari {s.total || 0} lamaran berstatus
-                      accepted
+                      {s.accepted} dari {s.total} lamaran berstatus accepted
                     </p>
                   </div>
 
@@ -407,6 +577,7 @@ export default function Overview() {
                     Jangan sampai melewatkan jadwal penting.
                   </p>
                 </div>
+
                 <Link
                   to="/calendar"
                   className="rounded-full bg-lav px-3 py-1.5 text-xs font-bold text-choc hover:brightness-95"
@@ -428,9 +599,10 @@ export default function Overview() {
                         <span className="text-[10px] font-bold uppercase text-choc/60">
                           {new Date(event.starts_at).toLocaleDateString(
                             "id-ID",
-                            { month: "short" },
+                            { month: "short" }
                           )}
                         </span>
+
                         <span className="font-head text-2xl font-extrabold text-choc">
                           {new Date(event.starts_at).getDate()}
                         </span>
@@ -440,12 +612,14 @@ export default function Overview() {
                         <p className="truncate font-bold text-choc">
                           {event.title}
                         </p>
+
                         <p className="mt-1 text-xs text-choc/60">
                           {new Date(event.starts_at).toLocaleString("id-ID", {
                             dateStyle: "medium",
                             timeStyle: "short",
                           })}
                         </p>
+
                         <span className="mt-2 inline-flex rounded-full bg-lav/70 px-2 py-1 text-[10px] font-bold text-choc">
                           {event.event_type}
                         </span>
@@ -466,6 +640,7 @@ export default function Overview() {
                     Aktivitas lamaran terakhirmu.
                   </p>
                 </div>
+
                 <Link
                   to="/applications"
                   className="rounded-full bg-sky-soft px-3 py-1.5 text-xs font-bold text-sky-800 hover:brightness-95"
@@ -487,13 +662,16 @@ export default function Overview() {
                         <p className="truncate font-bold text-choc">
                           {application.position}
                         </p>
+
                         <p className="mt-0.5 truncate text-xs text-choc/60">
                           {application.company_name}
                         </p>
+
                         <p className="mt-1 text-[10px] text-choc/50">
                           {application.applied_date || "Tanggal belum diisi"}
                         </p>
                       </div>
+
                       <Badge status={application.status} />
                     </li>
                   ))}
@@ -527,6 +705,7 @@ export default function Overview() {
                         <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-choc/20 bg-white/70 text-choc">
                           <Icon size={20} />
                         </div>
+
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-extrabold text-choc">
                             {action.label}
@@ -535,6 +714,7 @@ export default function Overview() {
                             {action.description}
                           </p>
                         </div>
+
                         <ArrowUpRight
                           size={16}
                           className="shrink-0 text-choc/50 transition group-hover:-translate-y-1 group-hover:translate-x-1"
@@ -551,35 +731,22 @@ export default function Overview() {
                 <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-sky-soft text-sky-800">
                   <Send size={23} />
                 </div>
+
                 <div>
                   <p className="font-head text-lg font-extrabold text-choc">
                     JOBBY Assistant
                   </p>
                   <p className="mt-1 text-xs leading-relaxed text-choc/65">
                     Pengingat deadline, interview, dan briefing harian
-                    langsung dari Telegram.
+                    melalui Telegram.
                   </p>
                 </div>
               </div>
 
-              <div
-                className={`mt-4 rounded-xl p-3 text-xs font-bold ${
-                  tg
-                    ? "bg-meadow/40 text-emerald-900"
-                    : "bg-butter/60 text-amber-900"
-                }`}
-              >
+              <div className="mt-4 rounded-xl bg-butter/60 p-3 text-xs font-bold text-amber-900">
                 <span className="mr-2 inline-block h-2 w-2 rounded-full bg-current" />
-                {tg ? "Telegram sudah terhubung" : "Telegram belum terhubung"}
+                Integrasi Telegram sedang dalam proses migrasi.
               </div>
-
-              <Link
-                to="/telegram"
-                className="btn-ghost mt-3 inline-flex w-full items-center justify-center gap-2"
-              >
-                {tg ? "Atur notifikasi" : "Hubungkan Telegram"}
-                <ArrowUpRight size={15} />
-              </Link>
             </Win>
           </section>
 
@@ -593,6 +760,7 @@ export default function Overview() {
                   Checklist persiapan yang masih perlu diselesaikan.
                 </p>
               </div>
+
               <Link
                 to="/notes"
                 className="rounded-full bg-meadow/50 px-3 py-1.5 text-xs font-bold text-choc hover:brightness-95"
@@ -607,9 +775,11 @@ export default function Overview() {
                   size={28}
                   className="mx-auto mb-2 text-emerald-700"
                 />
+
                 <p className="font-bold text-choc">
                   Semua checklist beres!
                 </p>
+
                 <p className="mt-1 text-xs text-choc/60">
                   Atau belum ada checklist yang dibuat.
                 </p>
@@ -624,6 +794,7 @@ export default function Overview() {
                     <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-butter text-choc">
                       <Clock3 size={14} />
                     </span>
+
                     <span className="text-sm font-medium text-choc">
                       {item.text}
                     </span>

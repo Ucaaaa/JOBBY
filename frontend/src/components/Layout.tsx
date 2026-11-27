@@ -1,6 +1,12 @@
 
 import { useEffect, useState } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import {
+  Link,
+  NavLink,
+  Outlet,
+  useNavigate,
+  useLocation,
+} from "react-router-dom";
 import {
   Menu,
   X,
@@ -17,7 +23,6 @@ import {
   NotebookPen,
 } from "lucide-react";
 import { useAuth } from "../contexts/Auth";
-import { api } from "../api";
 
 const LINKS = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
@@ -31,21 +36,15 @@ const LINKS = [
 export default function Layout() {
   const { user, logout } = useAuth();
   const nav = useNavigate();
+  const location = useLocation();
 
   const [open, setOpen] = useState(false);
   const [menu, setMenu] = useState(false);
-  const [tg, setTg] = useState(false);
-
-  useEffect(() => {
-    api("/telegram/status")
-      .then((d) => setTg(d.connected))
-      .catch(() => {});
-  }, []);
 
   useEffect(() => {
     setOpen(false);
     setMenu(false);
-  }, [nav]);
+  }, [location.pathname]);
 
   const navClass = ({ isActive }: { isActive: boolean }) =>
     [
@@ -62,6 +61,12 @@ export default function Layout() {
         ? "bg-[#F8DF83] text-[#35333B] shadow-[0_3px_0_#D9B84E]"
         : "text-[#74675D] hover:bg-white",
     ].join(" ");
+
+  const handleLogout = async () => {
+    setMenu(false);
+    await logout();
+    nav("/login");
+  };
 
   return (
     <div className="sky-bg min-h-screen">
@@ -90,6 +95,7 @@ export default function Layout() {
             <span className="grid h-10 w-10 rotate-[-5deg] place-items-center rounded-[15px] border-2 border-[#35333B] bg-[#78BCEB] font-brand text-xl font-bold text-[#35333B] shadow-[3px_3px_0_#35333B] transition-transform group-hover:rotate-6">
               j
             </span>
+
             <span className="font-brand text-[27px] font-semibold tracking-tight text-[#35333B]">
               jobby<span className="text-[#F29AA5]">✦</span>
             </span>
@@ -112,19 +118,12 @@ export default function Layout() {
           <div className="ml-auto flex shrink-0 items-center gap-2">
             <Link
               to="/telegram"
-              title={tg ? "Telegram terhubung" : "Telegram belum terhubung"}
-              className={[
-                "hidden items-center gap-2 rounded-full border px-3 py-2 text-xs font-bold transition sm:flex",
-                tg
-                  ? "border-[#A9D8B5] bg-[#E0F2E4] text-[#477B55] hover:bg-[#D4EBD9]"
-                  : "border-[#E9DFD2] bg-white/80 text-[#8B8178] hover:bg-white",
-              ].join(" ")}
+              title="Integrasi Telegram sedang dalam proses migrasi"
+              className="hidden items-center gap-2 rounded-full border border-[#E9DFD2] bg-white/80 px-3 py-2 text-xs font-bold text-[#8B8178] transition hover:bg-white sm:flex"
             >
               <Send size={14} />
-              {tg ? "Telegram connected" : "Connect Telegram"}
-              <span
-                className={`h-2 w-2 rounded-full ${tg ? "bg-[#639C72]" : "bg-[#D4C8B8]"}`}
-              />
+              Telegram
+              <span className="h-2 w-2 rounded-full bg-[#D4C8B8]" />
             </Link>
 
             <div className="relative">
@@ -137,12 +136,16 @@ export default function Layout() {
                 <span className="grid h-8 w-8 place-items-center rounded-full border border-[#35333B]/10 bg-[#F29AA5] font-brand text-sm font-bold text-[#35333B]">
                   {user?.name?.[0]?.toUpperCase() || "U"}
                 </span>
+
                 <span className="hidden max-w-24 truncate text-xs font-bold text-[#51483F] sm:block">
                   {user?.name?.split(" ")[0] || "My account"}
                 </span>
+
                 <ChevronDown
                   size={14}
-                  className={`text-[#8B8178] transition-transform ${menu ? "rotate-180" : ""}`}
+                  className={`text-[#8B8178] transition-transform ${
+                    menu ? "rotate-180" : ""
+                  }`}
                 />
               </button>
 
@@ -153,11 +156,13 @@ export default function Layout() {
                     className="fixed inset-0 z-10 cursor-default"
                     onClick={() => setMenu(false)}
                   />
+
                   <div className="absolute right-0 z-20 mt-3 w-60 animate-pop rounded-2xl border border-[#E9DFD2] bg-white p-3 shadow-[0_12px_35px_rgba(53,51,59,0.13)]">
                     <div className="mb-3 rounded-xl bg-[#EDF8FD] p-3">
                       <p className="truncate text-sm font-extrabold text-[#35333B]">
                         {user?.name}
                       </p>
+
                       <p className="mt-0.5 truncate text-xs text-[#8B8178]">
                         {user?.email}
                       </p>
@@ -173,11 +178,7 @@ export default function Layout() {
                     </Link>
 
                     <button
-                      onClick={() => {
-                        setMenu(false);
-                        logout();
-                        nav("/login");
-                      }}
+                      onClick={handleLogout}
                       className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold text-[#D76F7E] transition hover:bg-[#FCE1E4]"
                     >
                       <LogOut size={16} />
@@ -203,6 +204,7 @@ export default function Layout() {
           <div className="border-t border-[#E9DFD2] bg-[#FFF9EF] px-4 pb-5 pt-3 xl:hidden">
             <div className="mb-3 flex items-center gap-2 px-2">
               <Sparkles size={15} className="text-[#D9B84E]" />
+
               <span className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#8B8178]">
                 Your workspace
               </span>
@@ -221,6 +223,7 @@ export default function Layout() {
                   {label}
                 </NavLink>
               ))}
+
               <NavLink
                 to="/telegram"
                 className={mobileNavClass}

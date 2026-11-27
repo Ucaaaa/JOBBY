@@ -1,10 +1,18 @@
 
-import { FormEvent, ChangeEvent, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import type { FormEvent, ChangeEvent } from "react";
 import {
-  Pencil, Trash2, X, Plus, Search, NotebookPen,
-  CheckCircle2, ListChecks, Sparkles, StickyNote
+  Pencil,
+  Trash2,
+  X,
+  Plus,
+  Search,
+  NotebookPen,
+  ListChecks,
+  Sparkles,
 } from "lucide-react";
-import { api } from "../api";
+import { supabase } from "../supabase";
+import { useAuth } from "../contexts/Auth";
 import { Empty, Win } from "../components/ui";
 
 const CATS = [
@@ -25,72 +33,176 @@ const COLORS = [
   "bg-coral/15",
 ];
 
+type ChecklistItem = {
+  id: string;
+  user_id: string;
+  note_id: string | null;
+  text: string;
+  done: boolean;
+  created_at?: string;
+};
+
+type Note = {
+  id: string;
+  user_id: string;
+  title: string;
+  content: string | null;
+  category: string;
+  application_id: string | null;
+  company_id: string | null;
+  created_at?: string;
+  updated_at?: string;
+  items: ChecklistItem[];
+  progress: {
+    done: number;
+    total: number;
+  };
+};
+
+type Application = {
+  id: string;
+  position: string;
+  company_name: string;
+};
+
+type NoteForm = {
+  id?: string;
+  title: string;
+  content: string;
+  category: string;
+  application_id: string;
+};
+
+type NoteCardProps = {
+  n: Note;
+  onChange: () => Promise<void>;
+  onEdit: () => void;
+  index: number;
+  userId: string;
+};
+
 function NoteCard({
   n,
   onChange,
   onEdit,
   index,
-}: {
-  n: any;
-  onChange: () => void;
-  onEdit: () => void;
-  index: number;
-}) {
+  userId,
+}: NoteCardProps) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
 
   const items = n.items || [];
   const progress = n.progress || { done: 0, total: 0 };
+
   const pct = progress.total
     ? Math.round((progress.done / progress.total) * 100)
     : 0;
 
-  const add = async (e: FormEvent) => {
+  const add = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+
     if (!text.trim() || busy) return;
 
     setBusy(true);
+
     try {
-      await api("/checklists", {
-        method: "POST",
-        body: { text: text.trim(), note_id: n.id },
-      });
+      const { error } = await supabase
+        .from("checklist_items")
+        .insert({
+          user_id: userId,
+          note_id: n.id,
+          text: text.trim(),
+          done: false,
+        });
+
+      if (error) throw error;
+
       setText("");
-      onChange();
+      await onChange();
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : "Gagal menambahkan checklist.",
+      );
     } finally {
       setBusy(false);
     }
   };
 
-  const toggle = async (item: any) => {
+  const toggle = async (item: ChecklistItem) => {
     try {
-      await api(`/checklists/${item.id}`, {
-        method: "PUT",
-        body: { done: !item.done },
-      });
-      onChange();
-    } catch (e) {
-      window.alert((e as Error).message);
+      const { error } = await supabase
+        .from("checklist_items")
+        .update({ done: !item.done })
+        .eq("id", item.id)
+        .eq("user_id", userId);
+
+      if (error) throw error;
+
+      await onChange();
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : "Gagal memperbarui checklist.",
+      );
     }
   };
 
-  const removeItem = async (item: any) => {
+  const removeItem = async (item: ChecklistItem) => {
     try {
-      await api(`/checklists/${item.id}`, { method: "DELETE" });
-      onChange();
-    } catch (e) {
-      window.alert((e as Error).message);
+      const { error } = await supabase
+        .from("checklist_items")
+        .delete()
+        .eq("id", item.id)
+        .eq("user_id", userId);
+
+      if (error) throw error;
+
+      await onChange();
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : "Gagal menghapus checklist.",
+      );
     }
   };
 
   const deleteNote = async () => {
-    if (!window.confirm(`Hapus catatan "${n.title}" beserta checklist-nya?`)) return;
+    if (
+      !window.confirm(
+        `Hapus catatan "${n.title}" beserta checklist-nya?`,
+      )
+    ) {
+      return;
+    }
 
     try {
-      await api(`/notes/${n.id}`, { method: "DELETE" });
-      onChange();
-    } catch (e) {
-      window.alert((e as Error).message);
+      const { error: checklistError } = await supabase
+        .from("checklist_items")
+        .delete()
+        .eq("note_id", n.id)
+        .eq("user_id", userId);
+
+      if (checklistError) throw checklistError;
+
+      const { error: noteError } = await supabase
+        .from("notes")
+        .delete()
+        .eq("id", n.id)
+        .eq("user_id", userId);
+
+      if (noteError) throw noteError;
+
+      await onChange();
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : "Gagal menghapus catatan.",
+      );
     }
   };
 
@@ -130,6 +242,7 @@ function NoteCard({
           <span className="flex items-center gap-1.5 text-xs font-extrabold text-choc">
             <ListChecks size={14} /> Checklist
           </span>
+
           <span className="text-xs font-bold tabular-nums text-choc/60">
             {progress.done}/{progress.total}
           </span>
@@ -151,7 +264,7 @@ function NoteCard({
 
         {items.length > 0 ? (
           <ul className="mt-3 space-y-2">
-            {items.map((item: any) => (
+            {items.map((item) => (
               <li key={item.id} className="flex items-start gap-2">
                 <input
                   type="checkbox"
@@ -160,6 +273,7 @@ function NoteCard({
                   onChange={() => toggle(item)}
                   id={`check-${item.id}`}
                 />
+
                 <label
                   htmlFor={`check-${item.id}`}
                   className={`flex-1 cursor-pointer text-xs leading-relaxed text-choc ${
@@ -168,6 +282,7 @@ function NoteCard({
                 >
                   {item.text}
                 </label>
+
                 <button
                   type="button"
                   aria-label="Hapus checklist"
@@ -193,6 +308,7 @@ function NoteCard({
             onChange={(e) => setText(e.target.value)}
             aria-label="Item checklist baru"
           />
+
           <button
             className="rounded-xl border-2 border-choc bg-butter px-3 text-choc transition hover:bg-coral disabled:opacity-50"
             disabled={!text.trim() || busy}
@@ -210,6 +326,7 @@ function NoteCard({
         >
           <Pencil size={13} /> Edit
         </button>
+
         <button
           className="btn-ghost flex items-center gap-1.5 !px-3 !py-2 text-xs text-coral"
           onClick={deleteNote}
@@ -222,32 +339,127 @@ function NoteCard({
 }
 
 export default function Notes() {
-  const [notes, setNotes] = useState<any[]>([]);
+  const { user } = useAuth();
+
+  const [notes, setNotes] = useState<Note[]>([]);
   const [search, setSearch] = useState("");
   const [cat, setCat] = useState("");
-  const [form, setForm] = useState<any | null>(null);
+  const [form, setForm] = useState<NoteForm | null>(null);
   const [err, setErr] = useState("");
-  const [apps, setApps] = useState<any[]>([]);
+  const [apps, setApps] = useState<Application[]>([]);
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const loadApps = useCallback(async () => {
+    if (!user) {
+      setApps([]);
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from("applications")
+      .select("id, position, company_name")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      console.error("Gagal memuat daftar lamaran:", error.message);
+      return;
+    }
+
+    setApps((data || []) as Application[]);
+  }, [user?.id]);
+
+  const load = useCallback(async () => {
+    if (!user) {
+      setNotes([]);
+      return;
+    }
+
+    setLoading(true);
+    setErr("");
+
+    try {
+      let query = supabase
+        .from("notes")
+        .select("*")
+        .eq("user_id", user.id)
+        .order("created_at", { ascending: false });
+
+      if (cat) {
+        query = query.eq("category", cat);
+      }
+
+      if (search.trim()) {
+        const keyword = search.trim().replace(/[,%()]/g, " ");
+        query = query.or(
+          `title.ilike.%${keyword}%,content.ilike.%${keyword}%`,
+        );
+      }
+
+      const { data: noteData, error: noteError } = await query;
+
+      if (noteError) throw noteError;
+
+      const noteRows = noteData || [];
+
+      if (noteRows.length === 0) {
+        setNotes([]);
+        return;
+      }
+
+      const noteIds = noteRows.map((note) => note.id);
+
+      const { data: checklistData, error: checklistError } =
+        await supabase
+          .from("checklist_items")
+          .select("id, user_id, note_id, text, done, created_at")
+          .eq("user_id", user.id)
+          .in("note_id", noteIds)
+          .order("created_at", { ascending: true });
+
+      if (checklistError) throw checklistError;
+
+      const checklistRows = (checklistData || []) as ChecklistItem[];
+
+      const mappedNotes: Note[] = noteRows.map((note) => {
+        const items = checklistRows.filter(
+          (item) => item.note_id === note.id,
+        );
+
+        const done = items.filter((item) => item.done).length;
+
+        return {
+          ...note,
+          items,
+          progress: {
+            done,
+            total: items.length,
+          },
+        };
+      });
+
+      setNotes(mappedNotes);
+    } catch (error) {
+      setErr(
+        error instanceof Error
+          ? error.message
+          : "Gagal memuat catatan.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [user?.id, search, cat]);
 
   useEffect(() => {
-    api("/applications")
-      .then((d) => setApps(d.applications))
-      .catch(() => {});
-  }, []);
-
-  const load = useCallback(() => {
-    const params = new URLSearchParams();
-    if (search) params.set("search", search);
-    if (cat) params.set("category", cat);
-
-    api("/notes?" + params.toString())
-      .then((d) => setNotes(d.notes))
-      .catch((e) => setErr(e.message));
-  }, [search, cat]);
+    loadApps();
+  }, [loadApps]);
 
   useEffect(() => {
-    const timer = setTimeout(load, 250);
+    const timer = setTimeout(() => {
+      load();
+    }, 250);
+
     return () => clearTimeout(timer);
   }, [load]);
 
@@ -262,37 +474,66 @@ export default function Notes() {
     }
   }, []);
 
-  const save = async (e: FormEvent) => {
+  const save = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+
+    if (!user || !form) return;
+
     setErr("");
     setSaving(true);
 
     try {
-      await api(form.id ? `/notes/${form.id}` : "/notes", {
-        method: form.id ? "PUT" : "POST",
-        body: {
-          title: form.title,
-          content: form.content,
-          category: form.category,
-          application_id: form.application_id
-            ? Number(form.application_id)
-            : null,
-        },
-      });
+      const payload = {
+        title: form.title.trim(),
+        content: form.content.trim() || null,
+        category: form.category,
+        application_id: form.application_id || null,
+      };
+
+      if (form.id) {
+        const { error } = await supabase
+          .from("notes")
+          .update(payload)
+          .eq("id", form.id)
+          .eq("user_id", user.id);
+
+        if (error) throw error;
+      } else {
+        const { error } = await supabase
+          .from("notes")
+          .insert({
+            ...payload,
+            user_id: user.id,
+          });
+
+        if (error) throw error;
+      }
+
       setForm(null);
-      load();
-    } catch (e) {
-      setErr((e as Error).message);
+      await load();
+    } catch (error) {
+      setErr(
+        error instanceof Error
+          ? error.message
+          : "Gagal menyimpan catatan.",
+      );
     } finally {
       setSaving(false);
     }
   };
 
-  const field = (key: string) => ({
+  const field = (key: keyof NoteForm) => ({
     value: form?.[key] ?? "",
     onChange: (
-      e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
-    ) => setForm({ ...form, [key]: e.target.value }),
+      e: ChangeEvent<
+        HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+      >,
+    ) =>
+      setForm((current) =>
+        current
+          ? { ...current, [key]: e.target.value }
+          : current,
+      ),
   });
 
   return (
@@ -301,22 +542,31 @@ export default function Notes() {
         <div className="absolute -right-3 -top-5 rotate-12 text-[110px] opacity-15">
           📝
         </div>
+
         <div className="relative z-10">
           <span className="inline-flex items-center gap-2 rounded-full border border-choc bg-paper px-3 py-1 text-xs font-bold uppercase tracking-wider text-choc">
             <NotebookPen size={13} /> Your second brain
           </span>
+
           <h1 className="mt-4 font-head text-4xl font-extrabold text-choc sm:text-5xl">
             Little <span className="text-coral">Notes.</span>
           </h1>
+
           <p className="mt-3 max-w-md text-sm leading-relaxed text-choc/75">
             Tempat menyimpan ide, persiapan interview, hasil riset, dan semua hal yang tidak boleh terlupakan.
           </p>
+
           <div className="mt-5 flex flex-wrap gap-2">
             <span className="rounded-xl border-2 border-choc bg-paper px-4 py-2 text-sm font-extrabold text-choc">
               {notes.length} notes saved
             </span>
+
             <span className="rounded-xl border-2 border-choc bg-butter px-4 py-2 text-sm font-extrabold text-choc">
-              {notes.reduce((sum, n) => sum + (n.progress?.done || 0), 0)} tasks completed
+              {notes.reduce(
+                (sum, note) => sum + note.progress.done,
+                0,
+              )}{" "}
+              tasks completed
             </span>
           </div>
         </div>
@@ -324,7 +574,11 @@ export default function Notes() {
 
       <div className="flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-choc/45" size={17} />
+          <Search
+            className="absolute left-4 top-1/2 -translate-y-1/2 text-choc/45"
+            size={17}
+          />
+
           <input
             className="input w-full pl-11"
             placeholder="Cari catatan..."
@@ -333,6 +587,7 @@ export default function Notes() {
             aria-label="Cari catatan"
           />
         </div>
+
         <select
           className="input sm:w-56"
           value={cat}
@@ -340,8 +595,13 @@ export default function Notes() {
           aria-label="Filter kategori"
         >
           <option value="">Semua kategori</option>
-          {CATS.map((c) => <option key={c} value={c}>{c}</option>)}
+          {CATS.map((category) => (
+            <option key={category} value={category}>
+              {category}
+            </option>
+          ))}
         </select>
+
         <button
           className="btn-primary flex items-center justify-center gap-2"
           onClick={() => {
@@ -359,26 +619,48 @@ export default function Notes() {
       </div>
 
       {err && !form && (
-        <p role="alert" className="rounded-xl border-2 border-coral bg-coral/10 p-3 text-sm text-choc">
+        <p
+          role="alert"
+          className="rounded-xl border-2 border-coral bg-coral/10 p-3 text-sm text-choc"
+        >
           {err}
         </p>
       )}
 
-      {notes.length === 0 ? (
+      {loading ? (
         <Win title="notes_archive.exe">
-          <Empty text={search || cat ? "Tidak ada catatan yang cocok." : "Belum ada catatan. Buat catatan pertamamu untuk mulai mengorganisasi persiapan karier!"} />
+          <p className="py-8 text-center text-sm text-choc/55">
+            Memuat catatan...
+          </p>
+        </Win>
+      ) : notes.length === 0 ? (
+        <Win title="notes_archive.exe">
+          <Empty
+            text={
+              search || cat
+                ? "Tidak ada catatan yang cocok."
+                : "Belum ada catatan. Buat catatan pertamamu untuk mulai mengorganisasi persiapan karier!"
+            }
+          />
         </Win>
       ) : (
         <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-          {notes.map((n, index) => (
+          {notes.map((note, index) => (
             <NoteCard
-              key={n.id}
-              n={n}
+              key={note.id}
+              n={note}
               index={index}
+              userId={user!.id}
               onChange={load}
               onEdit={() => {
                 setErr("");
-                setForm({ ...n });
+                setForm({
+                  id: note.id,
+                  title: note.title,
+                  content: note.content || "",
+                  category: note.category,
+                  application_id: note.application_id || "",
+                });
               }}
             />
           ))}
@@ -386,7 +668,11 @@ export default function Notes() {
       )}
 
       {form && (
-        <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-choc/50 p-4 backdrop-blur-sm" role="dialog" aria-modal="true">
+        <div
+          className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-choc/50 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
           <form onSubmit={save} className="my-auto w-full max-w-xl">
             <Win title={form.id ? "edit_note.exe" : "new_note.exe"}>
               <div className="mb-5 flex items-start justify-between">
@@ -394,9 +680,21 @@ export default function Notes() {
                   <h2 className="font-head text-2xl font-extrabold text-choc">
                     {form.id ? "Edit your note" : "Create a note"}
                   </h2>
-                  <p className="mt-1 text-xs text-choc/60">Tulis hal penting agar semuanya tetap terorganisasi.</p>
+
+                  <p className="mt-1 text-xs text-choc/60">
+                    Tulis hal penting agar semuanya tetap terorganisasi.
+                  </p>
                 </div>
-                <button type="button" onClick={() => setForm(null)} className="rounded-lg p-2 hover:bg-coral/20" aria-label="Tutup">
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForm(null);
+                    setErr("");
+                  }}
+                  className="rounded-lg p-2 hover:bg-coral/20"
+                  aria-label="Tutup"
+                >
                   <X size={18} />
                 </button>
               </div>
@@ -404,38 +702,79 @@ export default function Notes() {
               <div className="space-y-3">
                 <label className="block space-y-1 text-xs font-bold text-choc">
                   Judul *
-                  <input className="input w-full" placeholder="Contoh: Persiapan interview Data Analyst" required {...field("title")} />
+                  <input
+                    className="input w-full"
+                    placeholder="Contoh: Persiapan interview Data Analyst"
+                    required
+                    {...field("title")}
+                  />
                 </label>
+
                 <label className="block space-y-1 text-xs font-bold text-choc">
                   Kategori
                   <select className="input w-full" {...field("category")}>
-                    {CATS.map((c) => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </label>
-                <label className="block space-y-1 text-xs font-bold text-choc">
-                  Lamaran terkait
-                  <select className="input w-full" {...field("application_id")}>
-                    <option value="">Tidak terkait lamaran</option>
-                    {apps.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.position} @ {a.company_name}
+                    {CATS.map((category) => (
+                      <option key={category} value={category}>
+                        {category}
                       </option>
                     ))}
                   </select>
                 </label>
+
+                <label className="block space-y-1 text-xs font-bold text-choc">
+                  Lamaran terkait
+                  <select
+                    className="input w-full"
+                    {...field("application_id")}
+                  >
+                    <option value="">Tidak terkait lamaran</option>
+
+                    {apps.map((app) => (
+                      <option key={app.id} value={app.id}>
+                        {app.position} @ {app.company_name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
                 <label className="block space-y-1 text-xs font-bold text-choc">
                   Isi catatan
-                  <textarea className="input w-full" rows={6} placeholder="Tulis ide, jawaban interview, atau hasil riset di sini..." {...field("content")} />
+                  <textarea
+                    className="input w-full"
+                    rows={6}
+                    placeholder="Tulis ide, jawaban interview, atau hasil riset di sini..."
+                    {...field("content")}
+                  />
                 </label>
               </div>
 
-              {err && <p role="alert" className="mt-3 rounded-xl bg-coral/15 p-3 text-sm text-choc">{err}</p>}
+              {err && (
+                <p
+                  role="alert"
+                  className="mt-3 rounded-xl bg-coral/15 p-3 text-sm text-choc"
+                >
+                  {err}
+                </p>
+              )}
 
               <div className="mt-5 flex justify-end gap-2">
-                <button type="button" className="btn-ghost" onClick={() => { setForm(null); setErr(""); }}>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => {
+                    setForm(null);
+                    setErr("");
+                  }}
+                  disabled={saving}
+                >
                   Batal
                 </button>
-                <button className="btn-primary" disabled={saving}>
+
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={saving}
+                >
                   {saving ? "Menyimpan..." : "Simpan catatan"}
                 </button>
               </div>

@@ -1,35 +1,57 @@
 
-const API_URL = import.meta.env.VITE_API_URL || "";
+const API_URL = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+
+type ApiOptions = {
+  method?: string;
+  body?: unknown;
+};
 
 export async function api<T = any>(
   path: string,
-  opts: { method?: string; body?: unknown } = {}
+  opts: ApiOptions = {}
 ): Promise<T> {
+  if (!API_URL) {
+    throw new Error(
+      "Backend API belum dikonfigurasi. Fitur ini masih menggunakan API Flask dan belum dimigrasikan ke Supabase."
+    );
+  }
+
   const token = localStorage.getItem("jobby_token");
 
-  const r = await fetch(`${API_URL}/api${path}`, {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+
+  const headers: HeadersInit = {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+
+  const response = await fetch(`${API_URL}/api${normalizedPath}`, {
     method: opts.method || "GET",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    headers,
+    body:
+      opts.body !== undefined
+        ? JSON.stringify(opts.body)
+        : undefined,
   });
 
-  if (r.status === 204) return null as T;
+  if (response.status === 204) {
+    return null as T;
+  }
 
-  const d = await r.json().catch(() => ({}));
+  const data = await response.json().catch(() => ({}));
 
-  if (!r.ok) {
-    if (r.status === 401 && token) {
+  if (!response.ok) {
+    if (response.status === 401 && token) {
       localStorage.removeItem("jobby_token");
       window.location.href = "/login";
     }
 
-    throw new Error(d.error || "Terjadi kesalahan, coba lagi");
+    throw new Error(
+      data.error || `Request gagal dengan status ${response.status}`
+    );
   }
 
-  return d as T;
+  return data as T;
 }
 
 export const STATUSES = [
