@@ -1,17 +1,21 @@
-
 import os
 from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
 
-load_dotenv(ROOT / ".env")
+ENV_FILE = ROOT / ".env"
+
+load_dotenv(ENV_FILE)
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TZ = os.getenv("BOT_TIMEZONE", "Asia/Jakarta")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
-SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+SUPABASE_SERVICE_ROLE_KEY = os.getenv(
+    "SUPABASE_SERVICE_ROLE_KEY",
+    ""
+)
 
 
 def validate_config():
